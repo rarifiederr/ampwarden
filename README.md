@@ -1,0 +1,48 @@
+# Ampwarden
+
+Ampwarden is a self-hostable, serverless password manager server that speaks the
+Bitwarden client API, built on AWS Amplify Gen 2 (Lambda, API Gateway, DynamoDB,
+S3, KMS, SES and CloudFront).
+
+The goal is that the official Bitwarden apps (web vault, browser extensions,
+desktop, iOS, Android and the `bw` CLI) can point at an Ampwarden URL as a
+"self-hosted" server and work normally, while the whole thing runs for a few
+dollars a month with no servers to patch.
+
+> **Unofficial project.** Ampwarden is an independent, community-style
+> implementation. It is not affiliated with, endorsed by, or supported by
+> Bitwarden, Inc. "Bitwarden" is a trademark of Bitwarden, Inc. and is used here
+> only to describe client compatibility. Please don't report Ampwarden issues to
+> Bitwarden.
+
+## Status
+
+Planning. The roadmap, phases and work items live in GitHub issues and
+milestones. Start with the **Roadmap** epic issue.
+
+## How it works, in one paragraph
+
+Bitwarden is end-to-end encrypted: clients derive keys from the master password
+and send the server only encrypted blobs ("EncStrings") plus a hash of the
+master key. That makes a compatible server mostly an authenticated, permissioned
+store of opaque data. Ampwarden implements the identity endpoints
+(`/identity/connect/token` and friends), the vault API (`/api/sync`, ciphers,
+folders, sends, organizations), attachments in S3, and email through SES, as
+TypeScript Lambdas behind API Gateway, with JWTs signed by an asymmetric KMS
+key. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+[docs/API-SURFACE.md](docs/API-SURFACE.md).
+
+## Prior art
+
+- [Vaultwarden](https://github.com/dani-garcia/vaultwarden) (AGPL-3.0), the
+  Rust community server. Ampwarden uses it as the behavioral reference for the
+  API surface. Copying or porting its code would bind Ampwarden to AGPL-3.0; see
+  the license decision issue.
+- [Bitwarden server](https://github.com/bitwarden/server) and
+  [Bitwarden clients](https://github.com/bitwarden/clients), the official
+  sources of truth for request and response shapes.
+
+## License
+
+Not chosen yet; tracked in the license decision issue. Until a LICENSE file is
+added, all rights are reserved.
