@@ -1,7 +1,9 @@
-# Ampwarden architecture (proposal)
+# Ampwarden architecture
 
-Status: draft for discussion. Decisions marked **(decision)** have their own
-issue and are not final until an ADR lands in `docs/adr/`.
+Status: accepted direction. Decided so far: AGPL-3.0-only license
+([ADR 1](adr/0001-license.md)), DynamoDB ([ADR 2](adr/0002-data-store.md)),
+one CloudFront distribution at `vault.rarifiederr.com`
+([ADR 3](adr/0003-edge.md)).
 
 ## 1. What a Bitwarden-compatible server has to do
 
@@ -41,7 +43,7 @@ signing, TOTP/WebAuthn verification and Send access passwords.
 ## 3. AWS layout
 
 ```
-                       Route 53  vault.<domain>
+                       Route 53  vault.rarifiederr.com
                               |
                          CloudFront  (ACM cert, security headers, optional WAF)
      /               /api/*  /identity/*        /icons/*        /notifications/*
@@ -73,16 +75,16 @@ We deliberately do **not** use Amplify Data (AppSync GraphQL) or Amplify Auth
 surface and a fixed token endpoint; neither maps onto AppSync or Cognito
 without a translation layer that would be larger than the endpoints themselves.
 
-### Edge and routing (decision)
+### Edge and routing (decided, ADR 3)
 
 Web vault and API must share an origin (the web vault calls `/api` and
-`/identity` relative to itself). Proposal: one CloudFront distribution owned by
-the backend stack, with the web vault in S3 as the default behavior and path
-behaviors for `/api/*`, `/identity/*`, `/icons/*` and `/notifications/*`.
-Amplify Hosting is still used to run the CI/CD pipeline (backend deploy per
-branch) and can host a small admin UI. The alternative is Amplify Hosting
-serving the web vault with reverse-proxy rewrites to API Gateway; it needs a
-spike to confirm methods, headers and body sizes pass through intact.
+`/identity` relative to itself). One CloudFront distribution per environment,
+owned by the backend stack: the web vault in S3 is the default behavior, with
+path behaviors for `/api/*`, `/identity/*`, `/icons/*` and `/notifications/*`.
+Production is `vault.rarifiederr.com`; staging gets its own hostname. Amplify
+Hosting runs the CI/CD pipeline (backend deploy per branch) and can host the
+admin console. Proxying the API through Amplify Hosting rewrites was
+considered and rejected.
 
 ### API Gateway HTTP API + Lambda
 
@@ -120,16 +122,16 @@ spike to confirm methods, headers and body sizes pass through intact.
 - Cognito still has a place for the **admin console** (federated with Google
   Workspace), which is not a Bitwarden client surface.
 
-### Data (decision)
+### Data (decided, ADR 2)
 
-Proposal: DynamoDB, one table, on-demand capacity, point-in-time recovery,
+DynamoDB, one table, on-demand capacity, point-in-time recovery,
 encrypted with a customer managed KMS key. Access patterns are almost all "by
 user" or "by organization", which fits partition keys like `USER#<id>` and
 `ORG#<id>`, with GSIs for email lookup, org membership by user and cipher by
 collection. Organization permission checks become read-heavy fan-outs that we
 compute per request and keep small by caching per invocation.
 
-Alternative: Aurora Serverless v2 PostgreSQL (can now scale to zero). It mirrors
+Rejected alternative: Aurora Serverless v2 PostgreSQL (can scale to zero). It mirrors
 Vaultwarden's relational schema and makes org permissions simple SQL, at the
 cost of VPC networking for Lambdas, cold resume latency and a higher floor.
 

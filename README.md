@@ -36,13 +36,14 @@ key. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 
 - [Vaultwarden](https://github.com/dani-garcia/vaultwarden) (AGPL-3.0), the
   Rust community server. Ampwarden uses it as the behavioral reference for the
-  API surface. Copying or porting its code would bind Ampwarden to AGPL-3.0; see
-  the license decision issue.
+  API surface. Ampwarden uses the same license, so its logic may be ported with
+  attribution.
 - [Bitwarden server](https://github.com/bitwarden/server) and
   [Bitwarden clients](https://github.com/bitwarden/clients), the official
   sources of truth for request and response shapes.
 
 ## License
 
-Not chosen yet; tracked in the license decision issue. Until a LICENSE file is
-added, all rights are reserved.
+[GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`).
+See [docs/adr/0001-license.md](docs/adr/0001-license.md) and
+[CONTRIBUTING.md](CONTRIBUTING.md).
