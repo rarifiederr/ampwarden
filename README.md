@@ -48,6 +48,25 @@ npm run synth       # synthesize the backend to cdk.out/ without AWS credentials
 npm run check       # lint, typecheck, format check and tests (the tests include a synth)
 ```
 
+### Dev container
+
+`.devcontainer/` defines a self-contained development environment: Ubuntu 24.04
+with Node 22 (matching `.nvmrc`), the Claude Code CLI, the GitHub CLI and the
+AWS CLI. In VS Code, run **Dev Containers: Reopen in Container**. The container
+runs `npm ci` when it's created.
+
+- **Git over SSH:** VS Code forwards your host's SSH agent, so `git push` uses
+  the key your host agent holds. Check that it has one with `ssh-add -l` on the
+  host (if not, run `ssh-add`), then check `ssh -T git@github.com` inside the
+  container. GitHub's host key is preinstalled.
+- **Logins:** Claude Code, `gh` and AWS logins aren't shared with the host. Run
+  `claude`, `gh auth login` and `aws configure sso` (or `aws configure`) once
+  inside the container. Named volumes keep `~/.claude`, `~/.config/gh` and
+  `~/.aws`, and the container's Linux `node_modules`, across rebuilds. To start
+  over, delete the matching `ampwarden-*` volume (`docker volume ls`).
+- **Feature versions** are pinned in `devcontainer-lock.json`. To refresh them,
+  run `npx @devcontainers/cli upgrade --workspace-folder .`
+
 ### Cloud sandbox
 
 Each developer can deploy a personal copy of the backend:
