@@ -1,0 +1,11 @@
+node_modules/
+.amplify/
+amplify_outputs.json
+cdk.out/
+coverage/
+dist/
+.github/modernize/
+package-lock.json
+LICENSE
+# Planning docs keep their hand-wrapped tables; format them when they are next rewritten.
+docs/

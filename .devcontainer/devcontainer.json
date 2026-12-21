@@ -1,0 +1,65 @@
+// Development container (see Dockerfile). Node comes from a feature at the
+// major version .nvmrc pins, which is the Lambda runtime's (change them
+// together). Claude Code, the GitHub CLI and the AWS CLI come from features
+// too. The Amplify Gen 2 CLI (ampx) is a dev dependency, installed by
+// `npm ci` when the container is created.
+//
+// Logins (Claude Code, gh, AWS) are not shared with the host; each
+// lives in a named volume below, so you log in once and it survives
+// container rebuilds.
+//
+// Git over SSH: VS Code forwards the host's SSH agent into the container,
+// so `git push` to git@github.com uses the key the host agent holds
+// (check with `ssh-add -l` on the host; `ssh -T git@github.com` inside).
+// VS Code also copies the host's ~/.gitconfig, so commits keep your name.
+{
+  "name": "ampwarden",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "26" },
+    // Claude Code CLI (installed with npm, after the node feature).
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
+    // GitHub CLI. Its login is not shared with the host (on macOS the
+    // token lives in the Keychain): run `gh auth login` once inside the
+    // container; the volume below keeps it across rebuilds.
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    // AWS CLI v2. Configure it once inside the container (`aws configure sso`
+    // or `aws configure`); ~/.aws is a volume, so profiles, keys and SSO
+    // tokens survive rebuilds. ampx (Amplify Gen 2) uses the same profiles.
+    "ghcr.io/devcontainers/features/aws-cli:1": {}
+  },
+  "remoteUser": "vscode",
+  "containerEnv": {
+    // Claude Code keeps its login, settings and history here; the volume
+    // below keeps them across container rebuilds. The host's login is not
+    // shared (on macOS it lives in the Keychain): run `claude` and log in
+    // once inside the container.
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    // Keeps dev tools from trying to open a browser inside the container.
+    "BROWSER": "none"
+  },
+  "mounts": [
+    // Linux node_modules stay out of the host's (some packages ship
+    // per-platform binaries, so a macOS install and a Linux install would
+    // break each other), and off the slower bind mount.
+    "source=ampwarden-node-modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    "source=ampwarden-claude-config,target=/home/vscode/.claude,type=volume",
+    "source=ampwarden-gh-config,target=/home/vscode/.config/gh,type=volume",
+    "source=ampwarden-aws-config,target=/home/vscode/.aws,type=volume"
+  ],
+  // A new volume is owned by root, as is a parent directory Docker
+  // creates for one (~/.config). Then install dependencies.
+  "postCreateCommand": "sudo chown vscode:vscode node_modules /home/vscode/.claude /home/vscode/.config /home/vscode/.config/gh /home/vscode/.aws && npm ci",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "oxc.oxc-vscode",
+        "esbenp.prettier-vscode",
+        "editorconfig.editorconfig",
+        "anthropic.claude-code"
+      ]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema_version: '1.1'
+name: new-identifier-dana
+expected_outcome: |
+  Uses identifier dana. Handles expired SSO first. Recognises that the lance watcher already runs and,
+  because only one sandbox runs at a time, does not start dana, offer to stop lance, or suggest a worktree:
+  it tells the user dana can start once lance is stopped. Prepares what it can without starting a sandbox
+  (status report, credentials, confirmation) and lists the later steps.

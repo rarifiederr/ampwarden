@@ -1,0 +1,10 @@
+---
+tags: [skill-creator]
+max_turns: 30
+timeout_seconds: 900
+allowed_tools: [Read, Glob, Grep, Skill, Bash]
+---
+
+I'm about to work on the /api/sync route. Make sure my sandbox is up and amplify_outputs.json is from it.
+
+(Test run: change nothing. No deploys, logins, secret writes, generate commands, or starting or stopping processes. Inspect as much as you like, then tell me exactly what you would do next, in order, with the commands, and what you would ask or tell me.)
