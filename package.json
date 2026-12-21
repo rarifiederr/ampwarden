@@ -16,7 +16,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "sandbox": "ampx sandbox",
-    "synth": "rm -rf cdk.out && CDK_OUTDIR=cdk.out CDK_CONTEXT_JSON='{\"amplify-backend-namespace\":\"ampwarden\",\"amplify-backend-name\":\"local\",\"amplify-backend-type\":\"sandbox\"}' tsx amplify/backend.ts"
+    "synth": "node scripts/synth.mjs",
+    "check": "npm run lint && npm run typecheck && npm run format:check && npm test"
   },
   "devDependencies": {
     "@aws-amplify/backend": "^1.25.1",
@@ -25,6 +26,7 @@
     "@types/node": "^22.20.8",
     "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.8.1",
+    "esbuild": "^0.28.2",
     "oxlint": "^1.99.0",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",

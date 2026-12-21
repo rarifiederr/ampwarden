@@ -6,4 +6,5 @@ coverage/
 dist/
 package-lock.json
 LICENSE
+# Planning docs keep their hand-wrapped tables; format them when they are next rewritten.
 docs/

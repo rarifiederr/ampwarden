@@ -6,5 +6,7 @@ export const api = defineFunction({
   entry: './handler.ts',
   runtime: 22,
   memoryMB: 512,
-  timeoutSeconds: 30,
+  // Below the 30 s API Gateway HTTP API integration limit; /api/sync and imports get the most.
+  timeoutSeconds: 29,
+  logging: { format: 'json', level: 'info', retention: '1 month' },
 });

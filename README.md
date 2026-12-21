@@ -45,6 +45,7 @@ npm run typecheck   # tsc, strict mode
 npm test            # Vitest
 npm run format      # Prettier (format:check to verify only)
 npm run synth       # synthesize the backend to cdk.out/ without AWS credentials
+npm run check       # lint, typecheck, format check and tests (the tests include a synth)
 ```
 
 ### Cloud sandbox
@@ -56,6 +57,10 @@ npx ampx sandbox                      # deploy and watch for changes
 npx ampx sandbox --profile <profile>  # use a named AWS profile
 npx ampx sandbox delete               # tear the sandbox down
 ```
+
+The first sandbox in a new AWS account or region asks you to bootstrap CDK
+there. `ampx sandbox` watches only `amplify/`, so after editing shared code in
+`src/`, save a file under `amplify/` (or restart the sandbox) to redeploy.
 
 The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.

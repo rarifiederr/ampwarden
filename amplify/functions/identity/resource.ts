@@ -6,5 +6,8 @@ export const identity = defineFunction({
   entry: './handler.ts',
   runtime: 22,
   memoryMB: 512,
-  timeoutSeconds: 30,
+  // Below the 30 s API Gateway HTTP API integration limit, so the client never waits on a
+  // Lambda that API Gateway has already given up on.
+  timeoutSeconds: 15,
+  logging: { format: 'json', level: 'info', retention: '1 month' },
 });
