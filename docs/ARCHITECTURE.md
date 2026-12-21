@@ -81,7 +81,7 @@ Web vault and API must share an origin (the web vault calls `/api` and
 `/identity` relative to itself). One CloudFront distribution per environment,
 owned by the backend stack: the web vault in S3 is the default behavior, with
 path behaviors for `/api/*`, `/identity/*`, `/icons/*` and `/notifications/*`.
-Production is `vault.rarifiederr.com`; staging gets its own hostname. Amplify
+Production is `vault.rarifiederr.com`; staging is `vault-dev.rarifiederr.com`. Amplify
 Hosting runs the CI/CD pipeline (backend deploy per branch) and can host the
 admin console. Proxying the API through Amplify Hosting rewrites was
 considered and rejected.
