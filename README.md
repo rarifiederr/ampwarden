@@ -34,7 +34,7 @@ key. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 
 ## Development
 
-You need Node.js 22 (see `.nvmrc`; `nvm use` picks it up) and, for a cloud
+You need Node.js 26 (see `.nvmrc`; `nvm use` picks it up) and, for a cloud
 sandbox, an AWS profile set up for Amplify (see
 [Configure AWS for local development](https://docs.amplify.aws/react/start/account-setup/)).
 
@@ -51,7 +51,7 @@ npm run check       # lint, typecheck, format check and tests (the tests include
 ### Dev container
 
 `.devcontainer/` defines a self-contained development environment: Ubuntu 24.04
-with Node 22 (matching `.nvmrc`), the Claude Code CLI, the GitHub CLI and the
+with Node 26 (matching `.nvmrc`), the Claude Code CLI, the GitHub CLI and the
 AWS CLI. In VS Code, run **Dev Containers: Reopen in Container**. The container
 runs `npm ci` when it's created.
 

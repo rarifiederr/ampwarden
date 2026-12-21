@@ -35,13 +35,13 @@ afterAll(() => {
 });
 
 describe('synthesized backend', () => {
-  it('defines the identity and api router Lambdas on Node 22 within the HTTP API timeout', () => {
+  it('defines the identity and api router Lambdas on Node 26 within the HTTP API timeout', () => {
     const functions = resources.filter((r) => r.Type === 'AWS::Lambda::Function');
     const routers = functions.filter((fn) => ['identity', 'api'].includes(friendlyName(fn) ?? ''));
     expect(routers.map(friendlyName).toSorted()).toEqual(['api', 'identity']);
     expect(routers).toHaveLength(2);
     for (const fn of routers) {
-      expect(fn.Properties?.Runtime).toBe('nodejs22.x');
+      expect(fn.Properties?.Runtime).toBe('nodejs26.x');
       expect(fn.Properties?.Timeout).toBeLessThan(30);
     }
   });

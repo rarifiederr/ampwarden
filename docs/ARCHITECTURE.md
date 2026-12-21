@@ -52,7 +52,7 @@ signing, TOTP/WebAuthn verification and Send access passwords.
  (static)                 |                  + S3 cache
                +----------+-----------+
                |                      |
-         identity Lambda          api Lambda   (Hono routers, TypeScript, Node 22)
+         identity Lambda          api Lambda   (Hono routers, TypeScript, Node 26)
                |                      |
                +---- DynamoDB --------+---- S3 (attachments, send files)
                |   (single table, PITR, KMS CMK)

@@ -18,7 +18,7 @@
     "dockerfile": "Dockerfile"
   },
   "features": {
-    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "26" },
     // Claude Code CLI (installed with npm, after the node feature).
     "ghcr.io/anthropics/devcontainer-features/claude-code:1": {},
     // GitHub CLI. Its login is not shared with the host (on macOS the
