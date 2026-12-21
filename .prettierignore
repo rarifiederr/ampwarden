@@ -1,0 +1,9 @@
+node_modules/
+.amplify/
+amplify_outputs.json
+cdk.out/
+coverage/
+dist/
+package-lock.json
+LICENSE
+docs/

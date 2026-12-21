@@ -32,6 +32,45 @@ TypeScript Lambdas behind API Gateway, with JWTs signed by an asymmetric KMS
 key. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/API-SURFACE.md](docs/API-SURFACE.md).
 
+## Development
+
+You need Node.js 22 (see `.nvmrc`; `nvm use` picks it up) and, for a cloud
+sandbox, an AWS profile set up for Amplify (see
+[Configure AWS for local development](https://docs.amplify.aws/react/start/account-setup/)).
+
+```sh
+npm install         # install dependencies
+npm run lint        # oxlint
+npm run typecheck   # tsc, strict mode
+npm test            # Vitest
+npm run format      # Prettier (format:check to verify only)
+npm run synth       # synthesize the backend to cdk.out/ without AWS credentials
+```
+
+### Cloud sandbox
+
+Each developer can deploy a personal copy of the backend:
+
+```sh
+npx ampx sandbox                      # deploy and watch for changes
+npx ampx sandbox --profile <profile>  # use a named AWS profile
+npx ampx sandbox delete               # tear the sandbox down
+```
+
+The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
+(`main`, `dev`) are run by Amplify Hosting, not from a laptop.
+
+### Layout
+
+| Path                                                       | Contents                                                             |
+| ---------------------------------------------------------- | -------------------------------------------------------------------- |
+| `amplify/backend.ts`                                       | Backend definition (`defineBackend`)                                 |
+| `amplify/functions/identity`                               | Router Lambda for `/identity/*`                                      |
+| `amplify/functions/api`                                    | Router Lambda for `/api/*`                                           |
+| `amplify/custom/`                                          | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
+| `src/http`, `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
+| `test/`                                                    | Vitest tests                                                         |
+
 ## Prior art
 
 - [Vaultwarden](https://github.com/dani-garcia/vaultwarden) (AGPL-3.0), the
