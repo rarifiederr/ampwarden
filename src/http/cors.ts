@@ -7,8 +7,18 @@ import type { MiddlewareHandler } from 'hono';
 const EXTENSION_ORIGIN =
   /^(?:chrome-extension|moz-extension|safari-web-extension):\/\/[a-z0-9-]+$/i;
 
-/** Origin the Safari app extension sends (the Bitwarden server allows it too). */
-const SAFARI_FILE_ORIGIN = 'file://';
+/**
+ * Fixed origins of the official apps that aren't web pages: Safari's app extension and the
+ * Electron desktop app, which fetches with `credentials: 'include'`. The Bitwarden server
+ * (`CoreHelpers.IsCorsOriginAllowed`) and Vaultwarden (`src/util.rs`) allow both.
+ */
+const APP_ORIGINS: ReadonlySet<string> = new Set(['file://', 'bw-desktop-file://bundle']);
+
+/**
+ * Response headers that cross-origin clients may read. The clients take a download's file name
+ * from `Content-Disposition`, which browsers hide from CORS responses unless it is exposed.
+ */
+const EXPOSED_HEADERS = 'Content-Disposition';
 
 /** How long browsers may cache a preflight answer. Chrome caps this at two hours. */
 const PREFLIGHT_MAX_AGE_SECONDS = 7200;
@@ -21,13 +31,41 @@ const ALLOWED_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS';
 
 /**
  * Whether a browser at `origin` may read API responses: the web vault's own origin (when one is
- * configured) and the official browser extensions. Bearer tokens, not cookies, authenticate
+ * configured), the official browser extensions and the desktop app. Bearer tokens, not cookies, authenticate
  * requests, so CORS limits which pages can read responses rather than guarding credentials.
  */
 export function isAllowedOrigin(origin: string | undefined, vaultOrigin: string | undefined) {
   if (!origin) return false;
-  if (vaultOrigin && origin === vaultOrigin) return true;
-  return origin === SAFARI_FILE_ORIGIN || EXTENSION_ORIGIN.test(origin);
+  const vault = normalizeOrigin(vaultOrigin);
+  if (vault && origin === vault) return true;
+  return APP_ORIGINS.has(origin) || EXTENSION_ORIGIN.test(origin);
+}
+
+/**
+ * Reduces a configured vault URL to the origin browsers send (`https://host[:port]`, no path or
+ * trailing slash). A value that isn't an http(s) URL allows nothing.
+ */
+export function normalizeOrigin(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Adds a token to the `Vary` header unless it is already listed. */
+export function addVary(headers: Headers, token: string): void {
+  const current = headers.get('vary');
+  if (!current) {
+    headers.set('vary', token);
+    return;
+  }
+  const listed = current.split(',').map((t) => t.trim().toLowerCase());
+  if (!listed.includes(token.toLowerCase()) && !listed.includes('*')) {
+    headers.set('vary', `${current}, ${token}`);
+  }
 }
 
 /**
@@ -59,10 +97,14 @@ export function cors(vaultOrigin: () => string | undefined): MiddlewareHandler {
     }
 
     await next();
-    c.res.headers.append('vary', 'Origin');
+    // Rebuild the response so its headers can be changed (fetch and redirect responses have
+    // immutable headers); Hono's setter copies the old headers over.
+    c.res = new Response(c.res.body, c.res);
+    addVary(c.res.headers, 'Origin');
     if (allowed && origin) {
       c.res.headers.set('access-control-allow-origin', origin);
       c.res.headers.set('access-control-allow-credentials', 'true');
+      c.res.headers.set('access-control-expose-headers', EXPOSED_HEADERS);
     }
   };
 }

@@ -13,6 +13,7 @@ const friendlyName = (fn: Resource) =>
 
 let outdir: string;
 let resources: Resource[] = [];
+let resourcesById: Record<string, Resource> = {};
 
 beforeAll(() => {
   outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-'));
@@ -20,14 +21,16 @@ beforeAll(() => {
   if (result.status !== 0) {
     throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
   }
-  resources = readdirSync(outdir)
+  const templates = readdirSync(outdir)
     .filter((file) => file.endsWith('.template.json'))
-    .flatMap((file) => {
-      const template = JSON.parse(readFileSync(join(outdir, file), 'utf8')) as {
-        Resources?: Record<string, Resource>;
-      };
-      return Object.values(template.Resources ?? {});
-    });
+    .map(
+      (file) =>
+        JSON.parse(readFileSync(join(outdir, file), 'utf8')) as {
+          Resources?: Record<string, Resource>;
+        },
+    );
+  resourcesById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
+  resources = templates.flatMap((t) => Object.values(t.Resources ?? {}));
 }, 180_000);
 
 afterAll(() => {
@@ -78,6 +81,23 @@ describe('synthesized backend', () => {
     expect(stages[0]?.Properties?.AutoDeploy).toBe(true);
   });
 
+  it('sends each route to its own router Lambda', () => {
+    const routes = resources.filter((r) => r.Type === 'AWS::ApiGatewayV2::Route');
+    const targets = new Set<string>();
+    for (const route of routes) {
+      const name = /^ANY \/(\w+)\//.exec(String(route.Properties?.RouteKey))?.[1];
+      const target = route.Properties?.Target as { 'Fn::Join': [string, unknown[]] };
+      const integrationId = (target['Fn::Join'][1][1] as { Ref: string }).Ref;
+      const integration = resourcesById[integrationId];
+      expect(integration?.Type).toBe('AWS::ApiGatewayV2::Integration');
+      // The function ARN arrives as a nested-stack parameter named after the function.
+      const uri = (integration!.Properties!.IntegrationUri as { Ref: string }).Ref;
+      expect(uri).toMatch(new RegExp(`function${name}lambda[0-9A-F]{8}Arn$`));
+      targets.add(uri);
+    }
+    expect(targets.size).toBe(3);
+  });
+
   it('lets API Gateway invoke each router Lambda', () => {
     const permissions = resources.filter(
       (r) =>
@@ -85,6 +105,11 @@ describe('synthesized backend', () => {
         r.Properties?.Principal === 'apigateway.amazonaws.com',
     );
     expect(permissions).toHaveLength(3);
+    const functions = permissions.map((p) => JSON.stringify(p.Properties?.FunctionName));
+    expect(new Set(functions).size).toBe(3);
+    for (const name of ['identity', 'api', 'icons']) {
+      expect(functions.some((f) => f.includes(`function${name}lambda`))).toBe(true);
+    }
   });
 
   it('gives every Lambda log group a finite retention', () => {

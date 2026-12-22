@@ -29,6 +29,45 @@ function makeApp(options: Partial<RouterOptions> = {}) {
   app.get('/hono-error', () => {
     throw new HTTPException(413, { message: 'Payload too large.' });
   });
+  app.get('/hono-error-blank', () => {
+    throw new HTTPException(400);
+  });
+  app.get('/hono-5xx', () => {
+    throw new HTTPException(503, { message: 'secret-internal-detail' });
+  });
+  app.get('/throw-string', () => {
+    // oxlint-disable-next-line no-throw-literal -- the case under test.
+    throw 'secret-thrown-string';
+  });
+  app.get('/redirect', () => Response.redirect('https://vault.example.test/next', 302));
+  app.get('/teapot', (c) => c.json({ data: 'z'.repeat(3000) }, 418));
+  app.get('/length', (c) =>
+    c.body('w'.repeat(5000), 200, {
+      'content-type': 'text/plain',
+      'content-length': '5000',
+    }),
+  );
+  app.get('/encoded', (c) =>
+    c.body('v'.repeat(5000), 200, {
+      'content-type': 'text/plain',
+      'content-encoding': 'br',
+    }),
+  );
+  app.get('/no-transform', (c) =>
+    c.json({ data: 'u'.repeat(3000) }, 200, {
+      'cache-control': 'no-store, no-transform',
+    }),
+  );
+  app.get('/binary', (c) =>
+    c.body(new Uint8Array(3000), 200, {
+      'content-type': 'application/octet-stream',
+    }),
+  );
+  app.get('/vary', (c) =>
+    c.json({ data: 't'.repeat(3000) }, 200, {
+      vary: 'Origin, Accept-Encoding',
+    }),
+  );
   app.get('/crash', () => {
     throw new TypeError('secret-from-body cannot be read');
   });
@@ -52,14 +91,51 @@ describe('router', () => {
     }
   });
 
-  it('sets no-store and nosniff on every response, including errors', async () => {
+  it('sets no-store and nosniff on every response, including errors and preflights', async () => {
+    expect(DEFAULT_HEADERS).toEqual({
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
     const { app } = makeApp();
-    for (const path of ['/api/ok', '/api/missing', '/api/crash', '/api/api-error']) {
-      const res = await app.request(path);
-      for (const [name, value] of Object.entries(DEFAULT_HEADERS)) {
-        expect(res.headers.get(name)).toBe(value);
-      }
+    for (const [method, path] of [
+      ['GET', '/api/ok'],
+      ['GET', '/api/missing'],
+      ['GET', '/api/crash'],
+      ['GET', '/api/api-error'],
+      ['GET', '/api/redirect'],
+      ['GET', '/elsewhere'],
+      ['OPTIONS', '/api/ok'],
+    ]) {
+      const res = await app.request(path!, { method });
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     }
+  });
+
+  it('sends JSON as application/json; charset=utf-8', async () => {
+    const { app } = makeApp();
+    for (const path of ['/api/ok', '/api/missing', '/api/api-error']) {
+      const res = await app.request(path);
+      expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    }
+  });
+
+  it('runs the middleware for paths outside the base path', async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/elsewhere', { headers: { origin: 'file://' } });
+    expect(res.status).toBe(404);
+    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
+    expect(records).toEqual([expect.objectContaining({ path: '/elsewhere', status: 404 })]);
+  });
+
+  it('can change headers of responses whose headers are immutable', async () => {
+    const { app } = makeApp();
+    const res = await app.request('/api/redirect', {
+      headers: { origin: 'bw-desktop-file://bundle' },
+    });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://vault.example.test/next');
+    expect(res.headers.get('access-control-allow-origin')).toBe('bw-desktop-file://bundle');
   });
 
   it('keeps a cache policy a handler set', async () => {
@@ -90,6 +166,29 @@ describe('router', () => {
     const res = await app.request('/api/hono-error');
     expect(res.status).toBe(413);
     expect(await res.json()).toEqual(apiErrorBody('Payload too large.'));
+    const blank = await app.request('/api/hono-error-blank');
+    expect(blank.status).toBe(400);
+    expect(await blank.json()).toEqual(apiErrorBody('The request is invalid.'));
+  });
+
+  it("hides the message of Hono's server errors behind a generic 500", async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/api/hono-5xx');
+    expect(res.status).toBe(500);
+    const text = await res.text();
+    expect(text).not.toContain('secret-internal-detail');
+    expect(JSON.parse(text)).toEqual(apiErrorBody('An unexpected error occurred.'));
+    expect(JSON.stringify(records)).not.toContain('secret-internal-detail');
+  });
+
+  it('turns thrown non-Error values into a logged 500 with CORS headers', async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/api/throw-string', { headers: { origin: 'file://' } });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
+    expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
+    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
+    expect(JSON.stringify(records)).not.toContain('secret-thrown-string');
   });
 
   it('answers unexpected errors with a generic 500 and logs no message', async () => {
@@ -166,6 +265,50 @@ describe('router', () => {
     expect(body).toEqual({ data: 'x'.repeat(5000) });
   });
 
+  it('keeps the status of compressed responses', async () => {
+    const { app } = makeApp();
+    const res = await app.request('/api/teapot', { headers: { 'accept-encoding': 'gzip' } });
+    expect(res.status).toBe(418);
+    expect(res.headers.get('content-encoding')).toBe('gzip');
+  });
+
+  it('drops a content-length that no longer matches the compressed body', async () => {
+    const { app } = makeApp();
+    const res = await app.request('/api/length', { headers: { 'accept-encoding': 'gzip' } });
+    expect(res.headers.get('content-encoding')).toBe('gzip');
+    expect(res.headers.get('content-length')).toBeNull();
+  });
+
+  it('does not compress HEAD, encoded, no-transform or binary responses', async () => {
+    const { app } = makeApp();
+    const gzip = { 'accept-encoding': 'gzip' };
+    const head = await app.request('/api/big', { method: 'HEAD', headers: gzip });
+    expect(head.headers.get('content-encoding')).toBeNull();
+    const encoded = await app.request('/api/encoded', { headers: gzip });
+    expect(encoded.headers.get('content-encoding')).toBe('br');
+    expect((await encoded.text()).length).toBe(5000);
+    const noTransform = await app.request('/api/no-transform', { headers: gzip });
+    expect(noTransform.headers.get('content-encoding')).toBeNull();
+    const binary = await app.request('/api/binary', { headers: gzip });
+    expect(binary.headers.get('content-encoding')).toBeNull();
+  });
+
+  it('adds Vary: Accept-Encoding to compressible responses whether or not it compressed', async () => {
+    const { app } = makeApp();
+    for (const headers of [{}, { 'accept-encoding': 'gzip' }] as Record<string, string>[]) {
+      const res = await app.request('/api/ok', { headers });
+      expect(res.headers.get('vary')).toContain('Accept-Encoding');
+    }
+  });
+
+  it('does not repeat Vary tokens a handler already set', async () => {
+    const { app } = makeApp();
+    const res = await app.request('/api/vary', {
+      headers: { 'accept-encoding': 'gzip', origin: 'file://' },
+    });
+    expect(res.headers.get('vary')).toBe('Origin, Accept-Encoding');
+  });
+
   it('leaves small responses and clients without gzip uncompressed', async () => {
     const { app } = makeApp();
     const small = await app.request('/api/ok', { headers: { 'accept-encoding': 'gzip' } });
@@ -187,6 +330,8 @@ describe('acceptsGzip', () => {
     ['*;q=0', false],
     ['br', false],
     ['identity', false],
+    ['gzip;q=abc', false],
+    ['gzip;q=0.001', true],
     ['', false],
     [undefined, false],
   ])('%s → %s', (header, expected) => {

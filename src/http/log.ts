@@ -40,14 +40,24 @@ export const writeLog: LogWriter = (record) => {
 /** Builds an `ErrorLog` that keeps the error's type and stack frames but not its message. */
 export function errorLog(requestId: string, error: unknown): ErrorLog {
   const errorName = error instanceof Error ? error.constructor.name || error.name : typeof error;
-  const frames =
-    error instanceof Error && typeof error.stack === 'string'
-      ? error.stack
-          .split('\n')
-          .filter((line) => /^\s+at /.test(line))
-          .join('\n')
-      : '';
-  return { type: 'error', requestId, errorName, stack: frames || null };
+  return { type: 'error', requestId, errorName, stack: stackFrames(error) };
+}
+
+/**
+ * The stack frames of an error without its first line (`Name: message`), which can quote
+ * request data. The header is removed by its exact length, so a message with line breaks can't
+ * slip lines into the frames; a stack that doesn't start with the header is dropped.
+ */
+function stackFrames(error: unknown): string | null {
+  if (!(error instanceof Error) || typeof error.stack !== 'string') return null;
+  const header = error.message ? `${error.name}: ${error.message}` : error.name;
+  if (!error.stack.startsWith(header)) return null;
+  const frames = error.stack
+    .slice(header.length)
+    .split('\n')
+    .filter((line) => /^\s+at /.test(line))
+    .join('\n');
+  return frames || null;
 }
 
 /** Header values are client-controlled, so they're trimmed and capped before logging. */

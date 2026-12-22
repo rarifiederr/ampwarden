@@ -59,7 +59,11 @@ describe('error classes', () => {
     expect(error.body).toEqual(apiErrorBody('Gone.', null));
   });
 
-  it('IdentityError defaults to 400 and carries the identity body', () => {
+  it('IdentityError defaults to 400', () => {
+    expect(new IdentityError('invalid_request', 'Missing grant.').status).toBe(400);
+  });
+
+  it('IdentityError takes a status and carries the identity body', () => {
     const error = new IdentityError('invalid_grant', 'Bad refresh token.', { status: 401 });
     expect(error).toBeInstanceOf(HttpError);
     expect(error.status).toBe(401);

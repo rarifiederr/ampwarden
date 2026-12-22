@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
 import type { MiddlewareHandler } from 'hono';
+import { addVary } from './cors';
 
 /** Bodies smaller than this aren't worth compressing (and base64 for API Gateway). */
 export const COMPRESS_THRESHOLD_BYTES = 1024;
@@ -36,24 +37,22 @@ export function compressResponses(): MiddlewareHandler {
     if (/no-transform/i.test(res.headers.get('cache-control') ?? '')) return;
 
     // The response depends on Accept-Encoding whether or not this one was compressed.
-    const vary = res.headers.get('vary');
-    if (!vary || !/(?:^|,)\s*accept-encoding\s*(?:,|$)/i.test(vary)) {
-      res.headers.append('vary', 'Accept-Encoding');
-    }
-    if (!acceptsGzip(c.req.header('accept-encoding'))) return;
-
-    const body = new Uint8Array(await res.arrayBuffer());
-    const headers = new Headers(res.headers);
-    if (body.byteLength < COMPRESS_THRESHOLD_BYTES) {
-      c.res = new Response(body, { status: res.status, statusText: res.statusText, headers });
+    // Hono's setter copies the old headers onto the new response, so headers are changed on
+    // `c.res` after each assignment, never on the response passed in.
+    if (!acceptsGzip(c.req.header('accept-encoding'))) {
+      c.res = new Response(res.body, res);
+      addVary(c.res.headers, 'Accept-Encoding');
       return;
     }
-    headers.set('content-encoding', 'gzip');
-    headers.delete('content-length');
-    c.res = new Response(gzipSync(body), {
-      status: res.status,
-      statusText: res.statusText,
-      headers,
-    });
+    const body = new Uint8Array(await res.arrayBuffer());
+    const init = { status: res.status, statusText: res.statusText, headers: res.headers };
+    if (body.byteLength < COMPRESS_THRESHOLD_BYTES) {
+      c.res = new Response(body, init);
+    } else {
+      c.res = new Response(gzipSync(body), init);
+      c.res.headers.set('content-encoding', 'gzip');
+      c.res.headers.delete('content-length');
+    }
+    addVary(c.res.headers, 'Accept-Encoding');
   };
 }

@@ -1,5 +1,6 @@
 import type { ApiGatewayRequestContextV2, LambdaContext, LambdaEvent } from '@hono/aws-lambda';
 import { Hono } from 'hono';
+import type { BlankSchema } from 'hono/types';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { compressResponses } from './compress';
@@ -50,10 +51,12 @@ export const DEFAULT_HEADERS: Readonly<Record<string, string>> = {
  * routes a 404, anything else a 500 whose details go to the log only. Error responses pass back
  * through the middleware, so they get CORS and default headers too.
  */
-export function createRouter(options: RouterOptions): Hono<RouterEnv> {
+export function createRouter(options: RouterOptions): Router {
   const log = options.log ?? writeLog;
   const vaultOrigin = options.vaultOrigin ?? (() => process.env.VAULT_ORIGIN || undefined);
-  const app = new Hono<RouterEnv>().basePath(options.basePath);
+  // Middleware and handlers go on the root app, so paths outside the base path (which the
+  // gateway doesn't route here) still get headers, CORS and a log line.
+  const app = new Hono<RouterEnv>();
 
   app.use(async (c, next) => {
     const started = performance.now();
@@ -75,13 +78,30 @@ export function createRouter(options: RouterOptions): Hono<RouterEnv> {
 
   app.use(async (c, next) => {
     await next();
+    // Rebuild so the headers are mutable; Hono's setter copies the old ones over.
+    c.res = new Response(c.res.body, c.res);
     for (const [name, value] of Object.entries(DEFAULT_HEADERS)) {
       if (!c.res.headers.has(name)) c.res.headers.set(name, value);
+    }
+    // Hono's c.json() leaves out the charset; the Bitwarden server sends it.
+    if (c.res.headers.get('content-type') === 'application/json') {
+      c.res.headers.set('content-type', 'application/json; charset=utf-8');
     }
   });
 
   app.use(cors(vaultOrigin));
   app.use(compressResponses());
+
+  // Hono passes only Error instances to onError and rethrows anything else out of the Lambda,
+  // where API Gateway would answer a bare 500 without CORS headers. Wrapping other thrown
+  // values here, innermost, sends them through onError like any other failure.
+  app.use(async (_c, next) => {
+    try {
+      await next();
+    } catch (thrown) {
+      throw thrown instanceof Error ? thrown : new NonErrorThrown();
+    }
+  });
 
   app.notFound((c) => c.json(apiErrorBody(NOT_FOUND_MESSAGE, null), 404));
 
@@ -98,5 +118,16 @@ export function createRouter(options: RouterOptions): Hono<RouterEnv> {
     return c.json(apiErrorBody(INTERNAL_ERROR_MESSAGE), 500);
   });
 
-  return app;
+  return app.basePath(options.basePath);
+}
+
+/** A router created by `createRouter`, with its base path applied. */
+export type Router = Hono<RouterEnv, BlankSchema, string>;
+
+/** Stands in for a thrown value that isn't an `Error`; the value itself is never logged. */
+export class NonErrorThrown extends Error {
+  constructor() {
+    super('A value that is not an Error was thrown.');
+    this.name = 'NonErrorThrown';
+  }
 }

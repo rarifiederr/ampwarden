@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, createRouter, normalizeKeys, readJson, toCamelCase } from '../src/http';
+import {
+  ApiError,
+  createRouter,
+  MAX_JSON_DEPTH,
+  normalizeKeys,
+  readJson,
+  toCamelCase,
+} from '../src/http';
 
 describe('toCamelCase', () => {
   it.each([
@@ -12,6 +19,8 @@ describe('toCamelCase', () => {
     ['TOTP', 'totp'],
     ['A1', 'a1'],
     ['K', 'k'],
+    ['aB', 'aB'],
+    ['iOS', 'iOS'],
     ['', ''],
   ])('%s → %s', (input, expected) => {
     expect(toCamelCase(input)).toBe(expected);
@@ -40,6 +49,15 @@ describe('normalizeKeys', () => {
     expect(normalizeKeys({ Ciphers: { [id]: 'k', 'https://x': 1, _private: 2 } })).toEqual({
       ciphers: { [id]: 'k', 'https://x': 1, _private: 2 },
     });
+  });
+
+  it('rejects bodies nested deeper than MAX_JSON_DEPTH', () => {
+    let deep: unknown = 1;
+    for (let i = 0; i <= MAX_JSON_DEPTH; i++) deep = [deep];
+    expect(() => normalizeKeys(deep)).toThrow(ApiError);
+    let ok: unknown = 1;
+    for (let i = 0; i < MAX_JSON_DEPTH; i++) ok = { A: ok };
+    expect(() => normalizeKeys(ok)).not.toThrow();
   });
 
   it('passes scalars through', () => {
@@ -77,10 +95,19 @@ describe('readJson', () => {
     expect(await res.json()).toEqual({ masterPasswordHash: 'h', kdf: 0 });
   });
 
-  it('rejects an empty body with a 400', async () => {
-    const res = await makeApp().request('/api/echo', { method: 'POST' });
+  it('rejects an empty or blank body with a 400', async () => {
+    for (const body of [undefined, '  \n ']) {
+      const res = await makeApp().request('/api/echo', { method: 'POST', body });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ message: 'A request body is required.' });
+    }
+  });
+
+  it('rejects a deeply nested body with a 400, not a stack overflow', async () => {
+    const body = '['.repeat(200_000) + ']'.repeat(200_000);
+    const res = await makeApp().request('/api/echo', { method: 'POST', body });
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ message: 'A request body is required.' });
+    expect(await res.json()).toMatchObject({ message: 'The request body is nested too deeply.' });
   });
 
   it('rejects malformed JSON with a generic 400 that does not quote the body', async () => {

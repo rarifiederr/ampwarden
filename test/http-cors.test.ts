@@ -10,6 +10,8 @@ describe('isAllowedOrigin', () => {
     ['moz-extension://1b6d9f4a-3c2e-4f1a-9b8c-0d7e6f5a4b3c', true],
     ['safari-web-extension://8e1f2a3b-4c5d-6e7f-8a9b-0c1d2e3f4a5b', true],
     ['file://', true],
+    ['bw-desktop-file://bundle', true],
+    ['bw-desktop-file://other', false],
     ['https://evil.example', false],
     ['https://vault.example.test.evil.example', false],
     ['http://vault.example.test', false],
@@ -20,6 +22,13 @@ describe('isAllowedOrigin', () => {
     [undefined, false],
   ])('%s → %s', (origin, expected) => {
     expect(isAllowedOrigin(origin, VAULT)).toBe(expected);
+  });
+
+  it('compares the vault origin without a trailing slash or path', () => {
+    expect(isAllowedOrigin(VAULT, `${VAULT}/`)).toBe(true);
+    expect(isAllowedOrigin(VAULT, `${VAULT}/#/vault`)).toBe(true);
+    expect(isAllowedOrigin(VAULT, 'vault.example.test')).toBe(false);
+    expect(isAllowedOrigin('javascript:', 'javascript:alert(1)')).toBe(false);
   });
 
   it('allows no vault origin when none is configured', () => {
@@ -91,7 +100,38 @@ describe('cors middleware', () => {
       'chrome-extension://nngceckbapebfimnlniiiahkandclblb',
     );
     expect(res.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(res.headers.get('access-control-expose-headers')).toBe('Content-Disposition');
     expect(res.headers.get('vary')).toContain('Origin');
+  });
+
+  it('answers a preflight without requested headers, and trims the list', async () => {
+    const plain = await makeApp().request('/api/thing', {
+      method: 'OPTIONS',
+      headers: { origin: VAULT, 'access-control-request-method': 'GET' },
+    });
+    expect(plain.headers.get('access-control-allow-origin')).toBe(VAULT);
+    expect(plain.headers.get('access-control-allow-headers')).toBeNull();
+    const padded = await makeApp().request('/api/thing', {
+      method: 'OPTIONS',
+      headers: {
+        origin: VAULT,
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': '  authorization  ',
+      },
+    });
+    expect(padded.headers.get('access-control-allow-headers')).toBe('authorization');
+  });
+
+  it('allows the desktop app', async () => {
+    const res = await makeApp().request('/api/anything', {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'bw-desktop-file://bundle',
+        'access-control-request-method': 'POST',
+      },
+    });
+    expect(res.headers.get('access-control-allow-origin')).toBe('bw-desktop-file://bundle');
+    expect(res.headers.get('access-control-allow-credentials')).toBe('true');
   });
 
   it('leaves them off for other origins and for requests without an origin', async () => {
@@ -100,6 +140,7 @@ describe('cors middleware', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('access-control-allow-origin')).toBeNull();
       expect(res.headers.get('access-control-allow-credentials')).toBeNull();
+      expect(res.headers.get('access-control-expose-headers')).toBeNull();
       expect(res.headers.get('vary')).toContain('Origin');
     }
   });

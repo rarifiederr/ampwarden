@@ -10,6 +10,8 @@ const PROPERTY_NAME = /^[A-Za-z][A-Za-z0-9]*$/;
  * (`Id` → `id`, `SSN` → `ssn`, `URLValue` → `urlValue`). Already-camelCase names are unchanged.
  */
 export function toCamelCase(name: string): string {
+  const first = name[0];
+  if (first === undefined || first === first.toLowerCase()) return name;
   const chars = [...name];
   for (let i = 0; i < chars.length; i++) {
     const char = chars[i] ?? '';
@@ -28,20 +30,26 @@ export function toCamelCase(name: string): string {
  * PascalCase (`MasterPasswordHash`), so handlers read camelCase only and this bridges the two.
  * Keys that aren't plain property names (ids such as `3f2a…-…`, URLs, anything with
  * punctuation) are left as they are, so dictionaries keyed by id survive. If a body has the
- * same property in two casings, the later one wins.
+ * same property in two casings, the later one wins. Bodies nested deeper than `MAX_JSON_DEPTH`
+ * are rejected with a 400.
  */
-export function normalizeKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizeKeys);
+export function normalizeKeys(value: unknown, depth = 0): unknown {
   if (value === null || typeof value !== 'object') return value;
+  // Real request bodies are a few levels deep; a deeper one would only exhaust the stack.
+  if (depth >= MAX_JSON_DEPTH) throw new ApiError('The request body is nested too deeply.');
+  if (Array.isArray(value)) return value.map((item) => normalizeKeys(item, depth + 1));
   const result: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value)) {
     const name = PROPERTY_NAME.test(key) ? toCamelCase(key) : key;
     // Prototype keys would turn the result's prototype into attacker data.
     if (name === '__proto__') continue;
-    result[name] = normalizeKeys(child);
+    result[name] = normalizeKeys(child, depth + 1);
   }
   return result;
 }
+
+/** Deepest nesting of objects and arrays accepted in a request body. */
+export const MAX_JSON_DEPTH = 64;
 
 /**
  * Reads a JSON request body with camelCase keys. A missing or malformed body is a 400 with a

@@ -27,7 +27,8 @@ describe.each([
     const res = await handler(makeEvent('GET', path));
     expect(res.statusCode).toBe(404);
     expect(res.isBase64Encoded).toBe(false);
-    expect(res.headers?.['content-type']).toMatch(/^application\/json/);
+    expect(res.headers?.['content-type']).toBe('application/json; charset=utf-8');
+    expect(res.headers?.['x-content-type-options']).toBe('nosniff');
     expect(res.headers?.['cache-control']).toBe('no-store');
     expect(JSON.parse(res.body)).toEqual(apiErrorBody('Resource not found.', null));
   });
