@@ -6,7 +6,8 @@ import type { TestProject } from 'vitest/node';
 // Starts one in-memory DynamoDB Local for the whole test run (ADR 2: repository tests run
 // against DynamoDB Local). The `dynamo-db-local` package bundles the DynamoDB Local jar, so
 // this needs Java 17 or newer on the PATH and no network or Docker. Set DYNAMODB_ENDPOINT to
-// use an instance you started yourself instead.
+// use a DynamoDB Local you started yourself instead. Not real DynamoDB: some tests read a GSI
+// right after writing, which only DynamoDB Local makes consistent.
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -35,8 +36,13 @@ function freePort(): Promise<number> {
 async function waitUntilReady(endpoint: string, child: ChildProcess): Promise<void> {
   const deadline = Date.now() + STARTUP_TIMEOUT_MS;
   let exited: string | undefined;
+  // Keep the end of stderr, so a failed start (old Java, port taken) says why.
+  let stderr = '';
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString('utf8')).slice(-2000);
+  });
   child.once('exit', (code, signal) => {
-    exited = `exited with ${signal ?? code}`;
+    exited = `exited with ${signal ?? code}${stderr ? `:\n${stderr.trim()}` : ''}`;
   });
   child.once('error', (error) => {
     exited =
@@ -77,7 +83,8 @@ export default async function setup(project: TestProject) {
   // DynamoDB Local otherwise reports usage telemetry to AWS.
   process.env.DDB_LOCAL_TELEMETRY = '0';
   const port = await freePort();
-  const child = spawn({ port, stdio: 'ignore' });
+  const child = spawn({ port, stdio: 'pipe' });
+  child.stdout?.resume();
   const endpoint = `http://127.0.0.1:${port}`;
   try {
     await waitUntilReady(endpoint, child);

@@ -51,7 +51,9 @@ npm run check       # lint, typecheck, format check and tests (the tests include
 
 The tests start one in-memory DynamoDB Local for the run. To use one you started
 yourself (for example the `amazon/dynamodb-local` container), set
-`DYNAMODB_ENDPOINT=http://localhost:8000`. The table layout is in
+`DYNAMODB_ENDPOINT=http://localhost:8000` (DynamoDB Local only: some tests read a
+GSI right after writing, which real DynamoDB makes eventually consistent). The
+table layout is in
 [docs/data-model.md](docs/data-model.md).
 
 ### Dev container

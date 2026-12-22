@@ -20,10 +20,10 @@ for (const fn of [backend.identity, backend.api]) {
   fn.resources.cfnResources.cfnFunction.runtime = Runtime.NODEJS_26_X.name;
 }
 
-// The DynamoDB table (#8). Branch deployments keep their data if the stack is ever deleted;
-// sandboxes are disposable.
+// The DynamoDB table (#8). Only sandboxes are disposable: any other deployment type, or a
+// missing one, keeps its data if the stack is ever deleted.
 const { table } = defineData(backend.createStack('data'), {
-  retain: backend.stack.node.tryGetContext('amplify-backend-type') === 'branch',
+  retain: backend.stack.node.tryGetContext('amplify-backend-type') !== 'sandbox',
 });
 for (const fn of [backend.identity, backend.api]) {
   table.grantReadWriteData(fn.resources.lambda);

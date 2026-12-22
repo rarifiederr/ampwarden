@@ -31,6 +31,9 @@ export function assertKeyPart(value: string, what: string): string {
   return value;
 }
 
+/** A UTF-16 surrogate without its pair (not valid Unicode; `isWellFormed` is ES2024). */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 /** Normalizes an email the way it is stored and looked up: trimmed and lowercased. */
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -44,11 +47,19 @@ export const userKey = (userId: string) => ({
 /**
  * Uniqueness guard: one item per normalized email, pointing at the user that owns it. The
  * email is the last segment of a fixed-prefix key, so a `#` in it is harmless (and legal in
- * the local part of an address); only its length is bounded.
+ * the local part of an address). Its length is bounded, and control characters and lone
+ * surrogates are refused. Unicode normalization (NFC) is left to registration (#13), because
+ * the client hashes the address it typed as the KDF salt.
  */
 export const emailKey = (email: string) => {
   const normalized = normalizeEmail(email);
-  if (normalized.length === 0 || normalized.length > 320) {
+  if (
+    normalized.length === 0 ||
+    normalized.length > 320 ||
+    LONE_SURROGATE.test(normalized) ||
+    // oxlint-disable-next-line no-control-regex -- control characters are what this rejects
+    /[\u0000-\u001f\u007f]/.test(normalized)
+  ) {
     throw new InvalidKeyError('email');
   }
   return { pk: `EMAIL#${normalized}`, sk: 'EMAIL' };

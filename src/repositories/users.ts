@@ -1,8 +1,10 @@
 import { GetCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type { User, UserUpdate } from '../models/user';
 import {
+  assertNoStorageAttributes,
   cancellationReasons,
   isConditionFailure,
+  retryTransactionConflicts,
   stripStorage,
   type Db,
   type TransactItem,
@@ -33,27 +35,30 @@ export class UserRepository {
    * @throws ConflictError if a user with this id already exists.
    */
   async create(user: User): Promise<User> {
+    assertNoStorageAttributes(user, 'UserRepository.create');
     const stored: User = { ...user, email: normalizeEmail(user.email) };
     try {
-      await this.db.doc.send(
-        new TransactWriteCommand({
-          TransactItems: [
-            {
-              Put: {
-                TableName: this.db.tableName,
-                Item: { ...userKey(stored.id), entity: 'User', ...stored },
-                ConditionExpression: 'attribute_not_exists(pk)',
+      await retryTransactionConflicts(() =>
+        this.db.doc.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Put: {
+                  TableName: this.db.tableName,
+                  Item: { ...stored, ...userKey(stored.id), entity: 'User' },
+                  ConditionExpression: 'attribute_not_exists(pk)',
+                },
               },
-            },
-            {
-              Put: {
-                TableName: this.db.tableName,
-                Item: { ...emailKey(stored.email), entity: 'EmailGuard', userId: stored.id },
-                ConditionExpression: 'attribute_not_exists(pk)',
+              {
+                Put: {
+                  TableName: this.db.tableName,
+                  Item: { ...emailKey(stored.email), entity: 'EmailGuard', userId: stored.id },
+                  ConditionExpression: 'attribute_not_exists(pk)',
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       );
     } catch (error) {
       const reasons = cancellationReasons(error);
@@ -83,14 +88,21 @@ export class UserRepository {
   }
 
   /**
-   * Changes profile, key or password fields and sets `updatedAt`. Pass `ifRevisionDate` to
-   * fail if the account's revision date moved since the caller read it.
+   * Changes profile, key or password fields and sets `updatedAt` and `revisionDate`. Profile,
+   * key and KDF changes are in `/api/sync`, so other devices must see the account move (as in
+   * Vaultwarden, where `/api/accounts/revision-date` is the user's `updated_at`). Pass
+   * `ifRevisionDate` to fail if the revision date moved since the caller read it.
    * @throws ConflictError if the user is missing or the revision date moved.
    */
   async update(id: string, changes: UserUpdate, options: { ifRevisionDate?: string } = {}) {
-    const names: Record<string, string> = { '#updatedAt': 'updatedAt' };
-    const values: Record<string, unknown> = { ':updatedAt': this.db.now().toISOString() };
-    const sets = ['#updatedAt = :updatedAt'];
+    assertNoStorageAttributes(changes, 'UserRepository.update');
+    const now = this.db.now().toISOString();
+    const names: Record<string, string> = {
+      '#updatedAt': 'updatedAt',
+      '#revisionDate': 'revisionDate',
+    };
+    const values: Record<string, unknown> = { ':now': now };
+    const sets = ['#updatedAt = :now', '#revisionDate = :now'];
     const removes: string[] = [];
     let index = 0;
     for (const [field, value] of Object.entries(changes)) {
@@ -110,7 +122,6 @@ export class UserRepository {
 
     let condition = 'attribute_exists(pk)';
     if (options.ifRevisionDate !== undefined) {
-      names['#revisionDate'] = 'revisionDate';
       values[':expectedRevisionDate'] = options.ifRevisionDate;
       condition += ' AND #revisionDate = :expectedRevisionDate';
     }
@@ -145,41 +156,44 @@ export class UserRepository {
     const current = normalizeEmail(currentEmail);
     const next = normalizeEmail(newEmail);
     if (current === next) return;
+    const now = this.db.now().toISOString();
     try {
-      await this.db.doc.send(
-        new TransactWriteCommand({
-          TransactItems: [
-            {
-              Update: {
-                TableName: this.db.tableName,
-                Key: userKey(id),
-                UpdateExpression: 'SET #email = :next, #updatedAt = :now',
-                ConditionExpression: 'attribute_exists(pk) AND #email = :current',
-                ExpressionAttributeNames: { '#email': 'email', '#updatedAt': 'updatedAt' },
-                ExpressionAttributeValues: {
-                  ':next': next,
-                  ':current': current,
-                  ':now': this.db.now().toISOString(),
+      await retryTransactionConflicts(() =>
+        this.db.doc.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Update: {
+                  TableName: this.db.tableName,
+                  Key: userKey(id),
+                  UpdateExpression: 'SET #email = :next, #updatedAt = :now, #revisionDate = :now',
+                  ConditionExpression: 'attribute_exists(pk) AND #email = :current',
+                  ExpressionAttributeNames: {
+                    '#email': 'email',
+                    '#updatedAt': 'updatedAt',
+                    '#revisionDate': 'revisionDate',
+                  },
+                  ExpressionAttributeValues: { ':next': next, ':current': current, ':now': now },
                 },
               },
-            },
-            {
-              Delete: {
-                TableName: this.db.tableName,
-                Key: emailKey(current),
-                ConditionExpression: 'userId = :id',
-                ExpressionAttributeValues: { ':id': id },
+              {
+                Delete: {
+                  TableName: this.db.tableName,
+                  Key: emailKey(current),
+                  ConditionExpression: 'userId = :id',
+                  ExpressionAttributeValues: { ':id': id },
+                },
               },
-            },
-            {
-              Put: {
-                TableName: this.db.tableName,
-                Item: { ...emailKey(next), entity: 'EmailGuard', userId: id },
-                ConditionExpression: 'attribute_not_exists(pk)',
+              {
+                Put: {
+                  TableName: this.db.tableName,
+                  Item: { ...emailKey(next), entity: 'EmailGuard', userId: id },
+                  ConditionExpression: 'attribute_not_exists(pk)',
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       );
     } catch (error) {
       const reasons = cancellationReasons(error);
@@ -231,28 +245,30 @@ export class UserRepository {
    */
   async delete(id: string, email: string): Promise<void> {
     try {
-      await this.db.doc.send(
-        new TransactWriteCommand({
-          TransactItems: [
-            {
-              Delete: {
-                TableName: this.db.tableName,
-                Key: userKey(id),
-                ConditionExpression: '#email = :email',
-                ExpressionAttributeNames: { '#email': 'email' },
-                ExpressionAttributeValues: { ':email': normalizeEmail(email) },
+      await retryTransactionConflicts(() =>
+        this.db.doc.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Delete: {
+                  TableName: this.db.tableName,
+                  Key: userKey(id),
+                  ConditionExpression: '#email = :email',
+                  ExpressionAttributeNames: { '#email': 'email' },
+                  ExpressionAttributeValues: { ':email': normalizeEmail(email) },
+                },
               },
-            },
-            {
-              Delete: {
-                TableName: this.db.tableName,
-                Key: emailKey(email),
-                ConditionExpression: 'userId = :id',
-                ExpressionAttributeValues: { ':id': id },
+              {
+                Delete: {
+                  TableName: this.db.tableName,
+                  Key: emailKey(email),
+                  ConditionExpression: 'userId = :id',
+                  ExpressionAttributeValues: { ':id': id },
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       );
     } catch (error) {
       if (cancellationReasons(error)?.includes('ConditionalCheckFailed')) {

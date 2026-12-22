@@ -1,4 +1,4 @@
-import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { User } from '../src/models';
@@ -80,8 +80,7 @@ describe('UserRepository.create', () => {
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const rejected = results.find((r) => r.status === 'rejected');
-    // DynamoDB may report the loser as a condition failure or a transaction conflict.
-    expect((rejected as PromiseRejectedResult).reason).toBeInstanceOf(Error);
+    expect((rejected as PromiseRejectedResult).reason).toBeInstanceOf(EmailTakenError);
   });
 
   it('refuses a duplicate id and leaves the new email unclaimed', async () => {
@@ -101,6 +100,21 @@ describe('UserRepository.create', () => {
     }
   });
 
+  it('rejects emails that are too long, contain control characters or are not valid UTF-16', async () => {
+    for (const email of [
+      `${'a'.repeat(308)}@example.test`,
+      'a\n@example.test',
+      'a\u0000@example.test',
+      'a\uD800@example.test',
+    ]) {
+      await expect(users.create(makeUser({ email }))).rejects.toBeInstanceOf(InvalidKeyError);
+    }
+    // 320 characters is the longest accepted address.
+    await expect(
+      users.create(makeUser({ email: `${'a'.repeat(307)}@example.test` })),
+    ).resolves.toBeDefined();
+  });
+
   it('rejects ids that would break key segments', async () => {
     await expect(users.create(makeUser({ id: 'a#b' }))).rejects.toBeInstanceOf(InvalidKeyError);
     await expect(users.getById('')).rejects.toBeInstanceOf(InvalidKeyError);
@@ -112,9 +126,42 @@ describe('UserRepository lookups', () => {
     await expect(users.getById(randomUUID())).resolves.toBeUndefined();
     await expect(users.getByEmail('nobody@example.test')).resolves.toBeUndefined();
   });
+
+  it('ignores a stale guard whose user now has another email', async () => {
+    const user = makeUser();
+    await users.create(user);
+    const stale = `${randomUUID()}@example.test`;
+    await table.db.doc.send(
+      new PutCommand({
+        TableName: table.db.tableName,
+        Item: { pk: `EMAIL#${stale}`, sk: 'EMAIL', entity: 'EmailGuard', userId: user.id },
+      }),
+    );
+    await expect(users.getByEmail(stale)).resolves.toBeUndefined();
+  });
 });
 
 describe('UserRepository.update', () => {
+  it('moves the revision date, so other devices resync profile and key changes', async () => {
+    const user = makeUser();
+    await users.create(user);
+    table.clock.advance(1000);
+    const updated = await users.update(user.id, { avatarColor: '#aabbcc' });
+    expect(updated.revisionDate).toBe(table.clock.now().toISOString());
+    expect(updated.revisionDate).not.toBe(user.revisionDate);
+  });
+
+  it('refuses storage attributes, which would move the item or schedule its deletion', async () => {
+    const user = makeUser();
+    await users.create(user);
+    for (const field of ['gsi1pk', 'gsi1sk', 'gsi2pk', 'ttl', 'entity', 'pk']) {
+      await expect(users.update(user.id, { [field]: 'x' } as never)).rejects.toThrow(TypeError);
+    }
+    await expect(
+      users.create({ ...makeUser(), gsi1pk: 'USER#victim' } as unknown as User),
+    ).rejects.toThrow(TypeError);
+  });
+
   it('changes fields, removes undefined ones and sets updatedAt', async () => {
     const user = makeUser({ passwordHint: 'hint' });
     await users.create(user);
@@ -186,6 +233,26 @@ describe('UserRepository.changeEmail', () => {
     await expect(users.getByEmail(b.email)).resolves.toMatchObject({ id: b.id });
   });
 
+  it('treats a change to the same email in another case as a no-op', async () => {
+    const user = makeUser();
+    await users.create(user);
+    await expect(
+      users.changeEmail(user.id, user.email, user.email.toUpperCase()),
+    ).resolves.toBeUndefined();
+    await expect(users.getByEmail(user.email)).resolves.toEqual(user);
+  });
+
+  it('moves the revision date', async () => {
+    const user = makeUser();
+    await users.create(user);
+    table.clock.advance(1000);
+    const next = `${randomUUID()}@example.test`;
+    await users.changeEmail(user.id, user.email, next);
+    await expect(users.getById(user.id)).resolves.toMatchObject({
+      revisionDate: table.clock.now().toISOString(),
+    });
+  });
+
   it('fails if the current email is stale', async () => {
     const user = makeUser();
     await users.create(user);
@@ -221,12 +288,21 @@ describe('UserRepository revision date', () => {
     await expect(users.bumpRevisionDate(randomUUID())).rejects.toBeInstanceOf(ConflictError);
   });
 
-  it('revisionDateBump builds a conditional transaction item on the user', () => {
-    const item = users.revisionDateBump('u1', '2026-12-21T00:00:00.000Z');
-    expect(item.Update).toMatchObject({
-      Key: { pk: 'USER#u1', sk: 'PROFILE' },
-      ConditionExpression: 'attribute_exists(pk)',
-      ExpressionAttributeValues: { ':revisionDate': '2026-12-21T00:00:00.000Z' },
+  it('revisionDateBump works inside a transaction and fails it for a missing user', async () => {
+    const user = makeUser();
+    await users.create(user);
+    const send = (id: string) =>
+      table.db.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [users.revisionDateBump(id, '2027-06-01T00:00:00.000Z')],
+        }),
+      );
+    await send(user.id);
+    await expect(users.getById(user.id)).resolves.toMatchObject({
+      revisionDate: '2027-06-01T00:00:00.000Z',
+    });
+    await expect(send(randomUUID())).rejects.toMatchObject({
+      name: 'TransactionCanceledException',
     });
   });
 });

@@ -64,3 +64,39 @@ export function cancellationReasons(error: unknown): string[] | undefined {
 export function isConditionFailure(error: unknown): boolean {
   return error instanceof Error && error.name === 'ConditionalCheckFailedException';
 }
+
+/** Attempts for a transaction that DynamoDB cancels because another one held its items. */
+const TRANSACTION_ATTEMPTS = 3;
+
+/**
+ * Runs `write`, retrying while DynamoDB cancels the transaction with `TransactionConflict`
+ * (another transaction was working on one of its items). The SDK does not retry those. After
+ * a retry the condition checks see the winner's write, so callers map the outcome as usual;
+ * if the conflicts persist, the last error is rethrown.
+ */
+export async function retryTransactionConflicts<T>(write: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (error) {
+      const reasons = cancellationReasons(error);
+      const conflicted =
+        reasons?.includes('TransactionConflict') && !reasons.includes('ConditionalCheckFailed');
+      if (!conflicted || attempt >= TRANSACTION_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** attempt * Math.random()));
+    }
+  }
+}
+
+/**
+ * Throws if a create or update payload carries a storage attribute (`pk`, a GSI key, `ttl`,
+ * `entity`). Entities are typed, but handlers may pass parsed request bodies, and such a field
+ * would move the item into another user's key space or schedule it for TTL deletion.
+ */
+export function assertNoStorageAttributes(fields: object, what: string): void {
+  for (const attribute of STORAGE_ATTRIBUTES) {
+    if (Object.hasOwn(fields, attribute)) {
+      throw new TypeError(`${what} cannot set the storage attribute ${attribute}`);
+    }
+  }
+}

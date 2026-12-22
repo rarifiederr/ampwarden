@@ -69,8 +69,15 @@ describe('synthesized backend', () => {
       ],
     });
     expect((props.SSESpecification as Record<string, unknown>).KMSMasterKeyId).toBeDefined();
-    const indexes = props.GlobalSecondaryIndexes as { IndexName: string }[];
+    const indexes = props.GlobalSecondaryIndexes as {
+      IndexName: string;
+      Projection: unknown;
+    }[];
     expect(indexes.map((index) => index.IndexName)).toEqual(['gsi1', 'gsi2']);
+    for (const index of indexes) {
+      // Revocation reads non-key attributes from GSI1 (src/repositories/schema.ts).
+      expect(index.Projection).toEqual({ ProjectionType: 'ALL' });
+    }
 
     const keys = resources.filter((r) => r.Type === 'AWS::KMS::Key');
     expect(keys).toHaveLength(1);
@@ -85,11 +92,38 @@ describe('synthesized backend', () => {
         { Variables?: Record<string, unknown> } | undefined;
       expect(environment?.Variables?.TABLE_NAME).toBeDefined();
     }
-    const tablePolicies = resources.filter(
-      (r) =>
-        r.Type === 'AWS::IAM::Policy' && JSON.stringify(r.Properties).includes('dynamodb:PutItem'),
-    );
+
+    type Statement = { Action: string | string[]; Resource: unknown };
+    const policies = resources.filter((r) => r.Type === 'AWS::IAM::Policy');
+    const actions = (statement: Statement) => [statement.Action].flat();
+    const statementsOf = (policy: Resource) =>
+      (policy.Properties?.PolicyDocument as { Statement?: Statement[] } | undefined)?.Statement ??
+      [];
+    const usesTable = (policy: Resource) =>
+      statementsOf(policy).some((st) => actions(st).some((a) => a.startsWith('dynamodb:')));
+
+    const tablePolicies = policies.filter(usesTable);
+    const roles = tablePolicies.map((policy) => JSON.stringify(policy.Properties?.Roles));
+    expect(roles.filter((role) => role.includes('identitylambda'))).toHaveLength(1);
+    expect(roles.filter((role) => role.includes('apilambda'))).toHaveLength(1);
     expect(tablePolicies).toHaveLength(2);
+
+    for (const policy of tablePolicies) {
+      const statements = statementsOf(policy);
+      for (const statement of statements.filter((st) =>
+        actions(st).some((a) => a.startsWith('dynamodb:')),
+      )) {
+        // Scoped to the table and its indexes, never every table.
+        const resource = JSON.stringify(statement.Resource);
+        expect(resource).not.toBe('"*"');
+        expect(resource).toMatch(/dataTable[0-9A-F]+Arn/);
+        expect(actions(statement)).not.toContain('dynamodb:*');
+      }
+      // The table's customer managed key, without which reads and writes fail.
+      const kms = statements.find((st) => actions(st).includes('kms:Decrypt'));
+      expect(actions(kms!)).toEqual(expect.arrayContaining(['kms:GenerateDataKey*']));
+      expect(JSON.stringify(kms!.Resource)).toMatch(/dataTableKey[0-9A-F]+Arn/);
+    }
   });
 });
 
@@ -133,5 +167,9 @@ describe('synthesized branch backend', () => {
       (Resource & { DeletionPolicy?: string }) | undefined;
     expect(table?.DeletionPolicy).toBe('Delete');
     expect(table?.Properties?.DeletionProtectionEnabled).toBe(false);
+    // CDK keeps keys by default; a sandbox's would linger and cost money.
+    const key = resources.find((r) => r.Type === 'AWS::KMS::Key') as
+      (Resource & { DeletionPolicy?: string }) | undefined;
+    expect(key?.DeletionPolicy).toBe('Delete');
   });
 });

@@ -1,5 +1,6 @@
 import {
   BatchWriteCommand,
+  DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -7,21 +8,24 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import type { RefreshToken } from '../models/refresh-token';
 import {
+  assertNoStorageAttributes,
   cancellationReasons,
   epochSeconds,
   isConditionFailure,
+  retryTransactionConflicts,
   stripStorage,
   type Db,
 } from './client';
 import { ConflictError, InvalidRefreshTokenError } from './errors';
 import {
+  deviceKey,
   refreshTokenDevicePrefix,
   refreshTokenGsi1,
   refreshTokenKey,
   refreshTokenPrefix,
   userKey,
 } from './keys';
-import { GSI1 } from './schema';
+import { GSI1, TTL_ATTRIBUTE } from './schema';
 
 /** DynamoDB's BatchWriteItem limit. */
 const BATCH_SIZE = 25;
@@ -32,20 +36,23 @@ const MAX_BATCH_ATTEMPTS = 5;
  * "RefreshToken"). GSI1 lists them per user and device for revocation.
  *
  * Revocation through GSI1 is eventually consistent, so a token issued a moment before a
- * revocation can survive it. That is why every token also records the security stamp it was
- * issued under: `find` and `rotate` callers compare it with the user's current stamp, and
- * changing the stamp revokes every token at once.
+ * revocation can survive the query. Two checks inside `rotate`'s transaction cover that: the
+ * device must still exist (deleting a device kills its tokens), and the token's security stamp
+ * must equal the stamp the caller read from the user (changing the stamp kills every token).
+ *
+ * Expiry is compared in whole seconds against the stored `ttl` everywhere, so `find` and
+ * `rotate` always agree.
  */
 export class RefreshTokenRepository {
   constructor(private readonly db: Db) {}
 
   private item(token: RefreshToken) {
     return {
+      ...token,
       ...refreshTokenKey(token.tokenHash),
       ...refreshTokenGsi1(token.userId, token.deviceIdentifier, token.tokenHash),
       entity: 'RefreshToken',
-      ttl: epochSeconds(new Date(token.expiresAt)),
-      ...token,
+      [TTL_ATTRIBUTE]: epochSeconds(new Date(token.expiresAt)),
     };
   }
 
@@ -54,6 +61,7 @@ export class RefreshTokenRepository {
    * @throws ConflictError if the hash is already stored (a broken token generator).
    */
   async create(token: RefreshToken): Promise<RefreshToken> {
+    assertNoStorageAttributes(token, 'RefreshTokenRepository.create');
     try {
       await this.db.doc.send(
         new PutCommand({
@@ -78,50 +86,67 @@ export class RefreshTokenRepository {
         ConsistentRead: true,
       }),
     );
-    if (!Item) return undefined;
-    const token = stripStorage<RefreshToken>(Item);
-    return new Date(token.expiresAt) > this.db.now() ? token : undefined;
+    if (!Item || !((Item[TTL_ATTRIBUTE] as number) > epochSeconds(this.db.now()))) {
+      return undefined;
+    }
+    return stripStorage<RefreshToken>(Item);
   }
 
   /**
    * Replaces a token with its successor atomically. The old token must still exist, be
-   * unexpired and belong to the successor's user and device, so of two concurrent refreshes
-   * with the same token only one succeeds.
-   * @throws InvalidRefreshTokenError if the old token fails those checks.
+   * unexpired, belong to the successor's user and device, and carry the successor's security
+   * stamp (the user's current one); the device must still exist. So of two concurrent
+   * refreshes with the same token only one succeeds, and a revoked device or changed stamp
+   * cannot be outrun.
+   * @throws InvalidRefreshTokenError if any of those checks fails.
    */
   async rotate(oldTokenHash: string, next: RefreshToken): Promise<RefreshToken> {
+    assertNoStorageAttributes(next, 'RefreshTokenRepository.rotate');
     try {
-      await this.db.doc.send(
-        new TransactWriteCommand({
-          TransactItems: [
-            {
-              Delete: {
-                TableName: this.db.tableName,
-                Key: refreshTokenKey(oldTokenHash),
-                ConditionExpression:
-                  'attribute_exists(pk) AND #ttl > :now AND userId = :userId AND deviceIdentifier = :device',
-                ExpressionAttributeNames: { '#ttl': 'ttl' },
-                ExpressionAttributeValues: {
-                  ':now': epochSeconds(this.db.now()),
-                  ':userId': next.userId,
-                  ':device': next.deviceIdentifier,
+      await retryTransactionConflicts(() =>
+        this.db.doc.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Delete: {
+                  TableName: this.db.tableName,
+                  Key: refreshTokenKey(oldTokenHash),
+                  ConditionExpression:
+                    'attribute_exists(pk) AND #ttl > :now AND userId = :userId' +
+                    ' AND deviceIdentifier = :device AND securityStamp = :stamp',
+                  ExpressionAttributeNames: { '#ttl': TTL_ATTRIBUTE },
+                  ExpressionAttributeValues: {
+                    ':now': epochSeconds(this.db.now()),
+                    ':userId': next.userId,
+                    ':device': next.deviceIdentifier,
+                    ':stamp': next.securityStamp,
+                  },
                 },
               },
-            },
-            {
-              Put: {
-                TableName: this.db.tableName,
-                Item: this.item(next),
-                ConditionExpression: 'attribute_not_exists(pk)',
+              {
+                ConditionCheck: {
+                  TableName: this.db.tableName,
+                  Key: deviceKey(next.userId, next.deviceIdentifier),
+                  ConditionExpression: 'attribute_exists(pk)',
+                },
               },
-            },
-          ],
-        }),
+              {
+                Put: {
+                  TableName: this.db.tableName,
+                  Item: this.item(next),
+                  ConditionExpression: 'attribute_not_exists(pk)',
+                },
+              },
+            ],
+          }),
+        ),
       );
     } catch (error) {
       const reasons = cancellationReasons(error);
-      if (reasons?.[0] === 'ConditionalCheckFailed') throw new InvalidRefreshTokenError();
-      if (reasons?.[1] === 'ConditionalCheckFailed') throw new ConflictError('refresh token');
+      if (reasons?.[0] === 'ConditionalCheckFailed' || reasons?.[1] === 'ConditionalCheckFailed') {
+        throw new InvalidRefreshTokenError();
+      }
+      if (reasons?.[2] === 'ConditionalCheckFailed') throw new ConflictError('refresh token');
       throw error;
     }
     return next;
@@ -129,12 +154,14 @@ export class RefreshTokenRepository {
 
   /** Deletes one token, for logout. Returns whether it existed. */
   async revoke(tokenHash: string): Promise<boolean> {
-    const { Item } = await this.db.doc.send(
-      new GetCommand({ TableName: this.db.tableName, Key: refreshTokenKey(tokenHash) }),
+    const { Attributes } = await this.db.doc.send(
+      new DeleteCommand({
+        TableName: this.db.tableName,
+        Key: refreshTokenKey(tokenHash),
+        ReturnValues: 'ALL_OLD',
+      }),
     );
-    if (!Item) return false;
-    await this.deleteAll([tokenHash]);
-    return true;
+    return Attributes !== undefined;
   }
 
   /** Deletes every token issued to one of the user's devices. Returns how many. */
@@ -156,9 +183,21 @@ export class RefreshTokenRepository {
           TableName: this.db.tableName,
           IndexName: GSI1.name,
           KeyConditionExpression: '#pk = :pk AND begins_with(#sk, :prefix)',
-          ExpressionAttributeNames: { '#pk': GSI1.pk, '#sk': GSI1.sk },
-          ExpressionAttributeValues: { ':pk': userKey(userId).pk, ':prefix': prefix },
-          ProjectionExpression: 'tokenHash',
+          // Only refresh token items, even if something else was written under these keys.
+          FilterExpression: '#entity = :entity AND attribute_type(#hash, :string)',
+          ExpressionAttributeNames: {
+            '#pk': GSI1.pk,
+            '#sk': GSI1.sk,
+            '#entity': 'entity',
+            '#hash': 'tokenHash',
+          },
+          ExpressionAttributeValues: {
+            ':pk': userKey(userId).pk,
+            ':prefix': prefix,
+            ':entity': 'RefreshToken',
+            ':string': 'S',
+          },
+          ProjectionExpression: '#hash',
           ExclusiveStartKey,
         }),
       );

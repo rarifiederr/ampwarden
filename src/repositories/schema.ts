@@ -9,9 +9,12 @@
 export const PK = 'pk';
 export const SK = 'sk';
 
-/** Global secondary indexes. Both are overloaded and project all attributes. */
-export const GSI1 = { name: 'gsi1', pk: 'gsi1pk', sk: 'gsi1sk' } as const;
-export const GSI2 = { name: 'gsi2', pk: 'gsi2pk', sk: 'gsi2sk' } as const;
+/**
+ * Global secondary indexes. Both are overloaded and project all attributes (queries such as
+ * refresh token revocation read non-key attributes from the index).
+ */
+export const GSI1 = { name: 'gsi1', pk: 'gsi1pk', sk: 'gsi1sk', projection: 'ALL' } as const;
+export const GSI2 = { name: 'gsi2', pk: 'gsi2pk', sk: 'gsi2sk', projection: 'ALL' } as const;
 export const GLOBAL_INDEXES = [GSI1, GSI2] as const;
 
 /**

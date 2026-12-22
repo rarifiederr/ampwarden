@@ -59,6 +59,12 @@ export interface User {
   avatarColor?: string;
   /** Personal API key secret for `client_credentials` login (#34). */
   apiKey?: string;
+  /**
+   * Custom equivalent domains (JSON array of arrays) and excluded global groups (JSON array of
+   * ids), for `/api/settings/domains` and `domains` in `/api/sync` (#19).
+   */
+  equivalentDomains?: string;
+  excludedGlobals?: string;
 }
 
 /** Fields that only change through dedicated repository methods. */

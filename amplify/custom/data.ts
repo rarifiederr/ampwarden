@@ -11,8 +11,9 @@ import { GLOBAL_INDEXES, PK, SK, TTL_ATTRIBUTE } from '../../src/repositories/sc
 
 export interface DataOptions {
   /**
-   * True for a branch deployment (`main`, `dev`). Their table and key are retained if the
-   * stack is deleted, and the table has deletion protection. Sandboxes are torn down fully.
+   * True for everything but a sandbox (branch deployments `main` and `dev`). The table and key
+   * are then retained if the stack is deleted, and the table has deletion protection.
+   * Sandboxes are torn down fully.
    */
   retain: boolean;
 }
@@ -54,7 +55,7 @@ export function defineData(stack: Stack, { retain }: DataOptions): Data {
       indexName: index.name,
       partitionKey: { name: index.pk, type: AttributeType.STRING },
       sortKey: { name: index.sk, type: AttributeType.STRING },
-      projectionType: ProjectionType.ALL,
+      projectionType: ProjectionType[index.projection],
     });
   }
 

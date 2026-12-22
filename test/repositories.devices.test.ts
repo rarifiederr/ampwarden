@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Device } from '../src/models';
-import { ConflictError, DeviceRepository, InvalidKeyError } from '../src/repositories';
+import {
+  ConflictError,
+  DeviceRepository,
+  InvalidKeyError,
+  UserRepository,
+} from '../src/repositories';
 import { createTestTable, type TestTable } from './dynamodb';
 
 let table: TestTable;
@@ -64,6 +69,22 @@ describe('DeviceRepository', () => {
       ),
     );
     await devices.create(makeDevice());
+    // The user's profile shares the partition and must not be listed.
+    const now = table.clock.now().toISOString();
+    await new UserRepository(table.db).create({
+      id: userId,
+      email: `${userId}@example.test`,
+      enabled: true,
+      passwordHash: 'h',
+      passwordSalt: 's',
+      passwordIterations: 600_000,
+      kdf: { type: 0, iterations: 600_000 },
+      key: 'k',
+      securityStamp: 's',
+      revisionDate: now,
+      createdAt: now,
+      updatedAt: now,
+    });
     const listed = await devices.listByUser(userId);
     expect(listed.map((d) => d.identifier).toSorted()).toEqual(
       mine.map((d) => d.identifier).toSorted(),
@@ -99,9 +120,33 @@ describe('DeviceRepository', () => {
   it('refuses to change key fields', async () => {
     const device = makeDevice();
     await devices.create(device);
-    await expect(
-      devices.update(device.userId, device.identifier, { userId: 'x' } as never),
-    ).rejects.toThrow(TypeError);
+    for (const field of ['identifier', 'userId', 'createdAt']) {
+      await expect(
+        devices.update(device.userId, device.identifier, { [field]: 'x' } as never),
+      ).rejects.toThrow(TypeError);
+    }
+  });
+
+  it('refuses storage attributes in creates and updates', async () => {
+    const device = makeDevice();
+    await devices.create(device);
+    for (const field of ['gsi1pk', 'gsi1sk', 'ttl', 'entity', 'pk', 'sk']) {
+      await expect(
+        devices.update(device.userId, device.identifier, { [field]: 'x' } as never),
+      ).rejects.toThrow(TypeError);
+    }
+    const planted = { ...makeDevice(), pk: 'USER#victim', sk: 'DEVICE#planted' } as Device;
+    await expect(devices.create(planted)).rejects.toThrow(TypeError);
+    await expect(devices.listByUser('victim')).resolves.toEqual([]);
+  });
+
+  it('stores an explicit updatedAt, such as the login time', async () => {
+    const device = makeDevice();
+    await devices.create(device);
+    const updated = await devices.update(device.userId, device.identifier, {
+      updatedAt: '2027-02-02T02:02:02.000Z',
+    });
+    expect(updated.updatedAt).toBe('2027-02-02T02:02:02.000Z');
   });
 
   it('deletes a device and reports whether it existed', async () => {
@@ -116,8 +161,9 @@ describe('DeviceRepository', () => {
     await expect(devices.create(makeDevice({ identifier: 'a#b' }))).rejects.toBeInstanceOf(
       InvalidKeyError,
     );
-    await expect(devices.get(randomUUID(), 'x'.repeat(129))).rejects.toBeInstanceOf(
-      InvalidKeyError,
-    );
+    for (const identifier of ['x'.repeat(129), 'a\u0000b', 'a\nb', '']) {
+      await expect(devices.get(randomUUID(), identifier)).rejects.toBeInstanceOf(InvalidKeyError);
+    }
+    await expect(devices.get(randomUUID(), 'x'.repeat(128))).resolves.toBeUndefined();
   });
 });

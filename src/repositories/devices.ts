@@ -6,7 +6,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { Device, DeviceUpdate } from '../models/device';
-import { isConditionFailure, stripStorage, type Db } from './client';
+import { assertNoStorageAttributes, isConditionFailure, stripStorage, type Db } from './client';
 import { ConflictError } from './errors';
 import { deviceKey, devicePrefix, userKey } from './keys';
 
@@ -52,11 +52,12 @@ export class DeviceRepository {
    * @throws ConflictError if the user already has a device with this identifier.
    */
   async create(device: Device): Promise<Device> {
+    assertNoStorageAttributes(device, 'DeviceRepository.create');
     try {
       await this.db.doc.send(
         new PutCommand({
           TableName: this.db.tableName,
-          Item: { ...deviceKey(device.userId, device.identifier), entity: 'Device', ...device },
+          Item: { ...device, ...deviceKey(device.userId, device.identifier), entity: 'Device' },
           ConditionExpression: 'attribute_not_exists(pk)',
         }),
       );
@@ -73,6 +74,7 @@ export class DeviceRepository {
    * @throws ConflictError if the device does not exist.
    */
   async update(userId: string, identifier: string, changes: DeviceUpdate): Promise<Device> {
+    assertNoStorageAttributes(changes, 'DeviceRepository.update');
     const names: Record<string, string> = { '#updatedAt': 'updatedAt' };
     const values: Record<string, unknown> = {
       ':updatedAt': changes.updatedAt ?? this.db.now().toISOString(),
@@ -117,7 +119,8 @@ export class DeviceRepository {
 
   /**
    * Deletes a device. Returns whether it existed. Callers also revoke the device's refresh
-   * tokens (`RefreshTokenRepository.revokeDevice`).
+   * tokens (`RefreshTokenRepository.revokeDevice`). A token that revocation misses still
+   * stops working, because rotation requires the device to exist.
    */
   async delete(userId: string, identifier: string): Promise<boolean> {
     const { Attributes } = await this.db.doc.send(
