@@ -13,7 +13,7 @@ backend:
     preBuild:
       commands:
         # Node 26 needs libatomic, which the Amazon Linux 2023 build image lacks.
-        - dnf install -y libatomic
+        - sudo dnf install -y libatomic
         # Use the Node version in .nvmrc (the build image's default may be older).
         # Skip the image's default global packages: they are unpinned, unused here,
         # and their install scripts would run with the service role's credentials.

@@ -77,7 +77,7 @@ describe('Amplify Hosting build spec', () => {
   ] as string[];
 
   it('installs the Node version from .nvmrc before installing dependencies', () => {
-    const libatomic = backend.indexOf('dnf install -y libatomic');
+    const libatomic = backend.indexOf('sudo dnf install -y libatomic');
     const nvm = backend.indexOf('nvm install --skip-default-packages');
     const install = backend.findIndex((cmd) => cmd.startsWith('npm ci'));
     expect(libatomic).toBeGreaterThanOrEqual(0);
