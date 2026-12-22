@@ -135,6 +135,7 @@ So:
 | `amplify/functions/api`                                    | Router Lambda for `/api/*`                                           |
 | `amplify/custom/`                                          | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
 | `src/http`, `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
+| `src/email`                                                | Transactional email through SES (see `docs/email.md`)                |
 | `test/`                                                    | Vitest tests                                                         |
 
 ## Prior art
