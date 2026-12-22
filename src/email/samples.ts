@@ -6,7 +6,7 @@ export const sampleData: TemplateData = {
   welcome: {},
   verifyEmail: { userId: '1f6a3c52-7d4e-4b8a-9c1d-2e3f4a5b6c7d', token: 'sample-verify-token' },
   newDeviceLogin: {
-    deviceName: 'firefox',
+    deviceName: 'Firefox',
     deviceType: 'Firefox Extension',
     ipAddress: '192.0.2.10',
     date: new Date('2026-12-22T00:41:00Z'),
@@ -46,5 +46,8 @@ export const sampleData: TemplateData = {
   emergencyAccessRecoveryTimedOut: { granteeName: 'Sam Example', accessType: 'takeover' },
   emergencyAccessRecoveryApproved: { grantorName: 'Alex Example' },
   emergencyAccessRecoveryRejected: { grantorName: 'Alex Example' },
+  protectedActionCode: { token: '271828' },
+  twoFactorRecovered: { ipAddress: '192.0.2.20', date: new Date('2026-12-22T00:41:00Z') },
+  removedFromOrgByPolicy: { orgName: 'Family & Friends', policy: 'twoFactor' },
   test: {},
 };

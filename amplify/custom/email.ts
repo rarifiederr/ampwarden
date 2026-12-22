@@ -31,7 +31,7 @@ interface MailingFunction {
 
 /**
  * Lets the given Lambdas send email: sets `MAIL_FROM` (and `MAIL_CONFIGURATION_SET`) and grants
- * `ses:SendEmail` on the sender's domain identity only, from that exact address. Without a
+ * `ses:SendEmail` on the sender's domain or address identity only, from that exact address. Without a
  * sender, nothing is granted and the Mailer stays disabled, so deploys work before SES is set up.
  */
 export function configureEmail(functions: MailingFunction[], settings: EmailSettings): void {
@@ -47,8 +47,11 @@ export function configureEmail(functions: MailingFunction[], settings: EmailSett
   }
   for (const fn of functions) {
     const stack = Stack.of(fn.resources.lambda);
+    // SES authorizes against whichever identity verifies the sender: the domain, or the address
+    // itself when that is verified as an email identity. ses:FromAddress pins the address.
     const resources = [
       stack.formatArn({ service: 'ses', resource: 'identity', resourceName: sender.domain }),
+      stack.formatArn({ service: 'ses', resource: 'identity', resourceName: sender.address }),
       ...(settings.configurationSet
         ? [
             stack.formatArn({

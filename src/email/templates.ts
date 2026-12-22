@@ -3,11 +3,15 @@
  * `src/mail.rs` (the wording is our own). Each template turns typed data into blocks; the
  * layout escapes and renders them.
  */
-import { type EmailContent, PRODUCT_NAME, singleLine } from './layout';
+import { type EmailContent, PRODUCT_NAME, shortValue } from './layout';
 import { vaultLink } from './links';
 
 export type EmergencyAccessType = 'view' | 'takeover';
 
+/**
+ * Ids that go into web vault links (`userId`, `orgId`, `memberId`, `emergencyAccessId`) must be
+ * GUIDs: the web vault checks them with `isId()` and rejects the link otherwise.
+ */
 export interface TemplateData {
   /** Registration: link to finish creating the account (`/identity/accounts/register/*`). */
   registerVerifyEmail: { email: string; token: string };
@@ -68,6 +72,12 @@ export interface TemplateData {
   emergencyAccessRecoveryApproved: { grantorName: string };
   /** To the contact: the grantor rejected the request. */
   emergencyAccessRecoveryRejected: { grantorName: string };
+  /** Code for user verification without a master password (`/api/accounts/request-otp`). */
+  protectedActionCode: { token: string };
+  /** Security notice: two-step login was turned off with the recovery code. */
+  twoFactorRecovered: { ipAddress: string; date: Date };
+  /** The member was removed from an organization because they don't meet one of its policies. */
+  removedFromOrgByPolicy: { orgName: string; policy: 'twoFactor' | 'singleOrg' };
   /** Operator test message (`scripts/send-test-email.ts`). */
   test: Record<string, never>;
 }
@@ -80,8 +90,8 @@ type Template<K extends TemplateName> = (
 ) => EmailContent;
 
 const p = (text: string) => ({ kind: 'paragraph' as const, text });
-/** User-supplied values (names, hints) are reduced to one line before they go into a sentence. */
-const v = singleLine;
+/** User-supplied values (names, emails) are reduced to one short line before use in a sentence. */
+const v = shortValue;
 
 const accessLabel = (type: EmergencyAccessType) => (type === 'view' ? 'view' : 'take over');
 
@@ -213,7 +223,8 @@ export const templates: { [K in TemplateName]: Template<K> } = {
         // initOrganization and orgUserHasExistingUser are present.
         url: vaultLink(vaultUrl, 'accept-organization/', {
           email,
-          organizationName: orgName,
+          // Display-only parameters get the same short, single-line value as the body.
+          organizationName: v(orgName),
           organizationId: orgId,
           organizationUserId: memberId,
           token,
@@ -248,7 +259,7 @@ export const templates: { [K in TemplateName]: Template<K> } = {
         // Vaultwarden: send_emergency_access_invite
         url: vaultLink(vaultUrl, 'accept-emergency/', {
           id: emergencyAccessId,
-          name: grantorName,
+          name: v(grantorName),
           email,
           token,
         }),
@@ -313,6 +324,48 @@ export const templates: { [K in TemplateName]: Template<K> } = {
   emergencyAccessRecoveryRejected: ({ grantorName }) => ({
     subject: 'Emergency access rejected',
     blocks: [p(`${v(grantorName)} rejected your emergency access request.`)],
+  }),
+
+  protectedActionCode: ({ token }) => ({
+    subject: 'Your verification code',
+    blocks: [
+      p('Enter this code to confirm the action you started:'),
+      { kind: 'code', value: token },
+      p('If you did not start anything, you can ignore this email. Do not share the code.'),
+    ],
+  }),
+
+  twoFactorRecovered: ({ ipAddress, date }) => ({
+    subject: 'Two-step login turned off',
+    blocks: [
+      p('Your recovery code was used to log in, which turned off two-step login for your account.'),
+      {
+        kind: 'details',
+        rows: [
+          ['Date', formatDate(date)],
+          ['IP address', ipAddress],
+        ],
+      },
+      p(
+        'If this was you, set up two-step login again and save your new recovery code. If not, ' +
+          'change your master password right away.',
+      ),
+    ],
+  }),
+
+  removedFromOrgByPolicy: ({ orgName, policy }) => ({
+    subject: `Removed from ${v(orgName)}`,
+    blocks: [
+      p(
+        policy === 'twoFactor'
+          ? `You were removed from ${v(orgName)} because it requires two-step login and your ` +
+              'account does not have it turned on. Turn it on, then ask an administrator to ' +
+              'invite you again.'
+          : `You were removed from ${v(orgName)} because its policy does not allow members to ` +
+              'belong to other organizations. Leave the others, then ask an administrator to ' +
+              'invite you again.',
+      ),
+    ],
   }),
 
   test: () => ({

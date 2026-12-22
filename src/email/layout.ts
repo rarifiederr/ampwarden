@@ -34,9 +34,31 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]!);
 }
 
-/** Control characters, including CR and LF, become spaces so a value can't break a header. */
+/**
+ * Control characters, including CR and LF, become spaces so a value can't break a header, and
+ * format characters (bidi overrides, zero-width spaces) are removed so a value can't display
+ * as different text.
+ */
 export function singleLine(value: string): string {
-  return value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim();
+  return value
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    .trim();
+}
+
+/** Longest user-supplied value (a name, a hint) shown in an email. */
+export const MAX_VALUE_LENGTH = 100;
+
+/**
+ * `singleLine`, then cut to `MAX_VALUE_LENGTH` characters with an ellipsis, so a crafted name
+ * can't carry a paragraph of phishing text in mail sent from this server.
+ */
+export function shortValue(value: string): string {
+  const line = singleLine(value);
+  const chars = [...line];
+  return chars.length > MAX_VALUE_LENGTH
+    ? `${chars.slice(0, MAX_VALUE_LENGTH - 1).join('')}…`
+    : line;
 }
 
 function blockText(block: Block): string {
@@ -48,7 +70,7 @@ function blockText(block: Block): string {
     case 'code':
       return block.value;
     case 'details':
-      return block.rows.map(([label, value]) => `${label}: ${singleLine(value)}`).join('\n');
+      return block.rows.map(([label, value]) => `${label}: ${shortValue(value)}`).join('\n');
   }
 }
 
@@ -78,7 +100,7 @@ function blockHtml(block: Block): string {
           .map(
             ([label, value]) =>
               `<tr><td style="padding: 2px 12px 2px 0; color: #555555;">${escapeHtml(label)}</td>` +
-              `<td style="padding: 2px 0;">${escapeHtml(singleLine(value))}</td></tr>`,
+              `<td style="padding: 2px 0;">${escapeHtml(shortValue(value))}</td></tr>`,
           )
           .join('') +
         '</table>'

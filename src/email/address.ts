@@ -6,7 +6,10 @@ const MAX_ADDRESS_LENGTH = 256;
 // No whitespace, no control characters and none of the characters that would need quoting in an
 // address header. Stricter than RFC 5322 on purpose: quoted local parts and comments are refused.
 const LOCAL_PART = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
-const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
+// Labels of letters, digits and inner hyphens; the top-level label is alphabetic or punycode,
+// which also rules out IP addresses.
+const DOMAIN =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$/;
 
 export class InvalidEmailAddressError extends Error {
   override name = 'InvalidEmailAddressError';
@@ -26,7 +29,13 @@ export function normalizeAddress(address: string): string {
     throw new InvalidEmailAddressError('The address has no local part or domain.');
   }
   const local = address.slice(0, at);
-  const domain = domainToASCII(address.slice(at + 1));
+  const rawDomain = address.slice(at + 1);
+  // WHATWG host parsing (domainToASCII) silently drops tabs, line breaks and soft hyphens, so
+  // refuse whitespace and invisible characters before it runs. An invalid IDN returns ''.
+  if (/[\s\p{C}]/u.test(rawDomain)) {
+    throw new InvalidEmailAddressError('The domain of the address is not valid.');
+  }
+  const domain = domainToASCII(rawDomain);
   if (
     !LOCAL_PART.test(local) ||
     local.startsWith('.') ||
@@ -39,7 +48,12 @@ export function normalizeAddress(address: string): string {
   if (!DOMAIN.test(domain)) {
     throw new InvalidEmailAddressError('The domain of the address is not valid.');
   }
-  return `${local}@${domain}`;
+  const normalized = `${local}@${domain}`;
+  // Punycode can lengthen the domain, so check the length again.
+  if (normalized.length > MAX_ADDRESS_LENGTH) {
+    throw new InvalidEmailAddressError('The address is too long.');
+  }
+  return normalized;
 }
 
 export interface SenderAddress {
@@ -58,10 +72,21 @@ export interface SenderAddress {
 export function parseSender(value: string): SenderAddress {
   const trimmed = value.trim();
   const match = /^(.*?)\s*<([^<>]+)>$/.exec(trimmed);
-  const rawName = match ? match[1]!.trim().replace(/^"(.*)"$/, '$1') : undefined;
+  const quoted = match ? /^"((?:[^"\\]|\\.)*)"$/.exec(match[1]!.trim()) : null;
+  const rawName = match
+    ? quoted
+      ? quoted[1]!.replace(/\\(.)/g, '$1')
+      : match[1]!.trim()
+    : undefined;
   const address = normalizeAddress(match ? match[2]! : trimmed);
-  if (rawName !== undefined && /[\p{Cc}<>]/u.test(rawName)) {
+  if (
+    rawName !== undefined &&
+    (/[\p{Cc}<>]/u.test(rawName) || (!quoted && rawName.includes('"')))
+  ) {
     throw new InvalidEmailAddressError('The sender display name has unsupported characters.');
+  }
+  if (rawName !== undefined && rawName.length > 64) {
+    throw new InvalidEmailAddressError('The sender display name is longer than 64 characters.');
   }
   const name = rawName === '' ? undefined : rawName;
   return { ...(name === undefined ? {} : { name }), address, domain: address.split('@')[1]! };
@@ -79,6 +104,26 @@ export function formatSender(sender: SenderAddress): string {
   const isAscii = /^[\x20-\x7e]*$/.test(sender.name);
   const name = isAscii
     ? `"${sender.name.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
-    : `=?UTF-8?B?${Buffer.from(sender.name, 'utf8').toString('base64')}?=`;
+    : encodedWords(sender.name);
   return `${name} <${sender.address}>`;
+}
+
+/**
+ * RFC 2047 encoded words, split so each stays within the 75-character limit: at most 30 UTF-8
+ * bytes per word (40 base64 characters plus 12 of framing), never splitting a code point.
+ */
+function encodedWords(value: string): string {
+  const words: string[] = [];
+  let chunk = '';
+  for (const char of value) {
+    if (Buffer.byteLength(chunk + char, 'utf8') > 30) {
+      words.push(chunk);
+      chunk = '';
+    }
+    chunk += char;
+  }
+  words.push(chunk);
+  return words
+    .map((word) => `=?UTF-8?B?${Buffer.from(word, 'utf8').toString('base64')}?=`)
+    .join(' ');
 }

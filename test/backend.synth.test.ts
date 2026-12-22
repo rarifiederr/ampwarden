@@ -111,7 +111,8 @@ describe('synthesized backend', () => {
         StringEquals: { 'ses:FromAddress': 'no-reply@mail.example.test' },
       });
       const arns = JSON.stringify(statement.Resource);
-      expect(arns).toContain(':identity/mail.example.test');
+      expect(arns).toContain(':identity/mail.example.test"');
+      expect(arns).toContain(':identity/no-reply@mail.example.test');
       expect(arns).toContain(':configuration-set/ampwarden-events');
       expect(arns).not.toContain('*');
     }

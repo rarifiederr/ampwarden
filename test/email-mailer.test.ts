@@ -1,5 +1,8 @@
 import { SendEmailCommand } from '@aws-sdk/client-sesv2';
-import { describe, expect, it } from 'vitest';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   InvalidEmailAddressError,
   formatSender,
@@ -7,7 +10,13 @@ import {
   parseSender,
 } from '../src/email/address';
 import type { EmailMessage } from '../src/email/layout';
-import { Mailer, type MailTransport, SesTransport, mailerFromEnv } from '../src/email/mailer';
+import {
+  Mailer,
+  type MailTransport,
+  SES_CLIENT_CONFIG,
+  SesTransport,
+  mailerFromEnv,
+} from '../src/email/mailer';
 import { sampleData } from '../src/email/samples';
 
 const VAULT = 'https://vault.example.test';
@@ -23,6 +32,10 @@ function recordingTransport(result: { messageId?: string } | Error = { messageId
   };
   return { sent, transport };
 }
+
+const throwingLog = () => {
+  throw new Error('log sink down');
+};
 
 function recordingLog() {
   const records: Record<string, unknown>[] = [];
@@ -153,6 +166,32 @@ describe('Mailer', () => {
     expect(logged).not.toContain('Verify your email');
   });
 
+  it('still returns a result when the logger throws', async () => {
+    const { transport } = recordingTransport();
+    expect(await new Mailer({ log: throwingLog }).send('user@example.com', 'test', {})).toEqual({
+      ok: false,
+      reason: 'disabled',
+    });
+    expect(
+      await new Mailer({ transport, log: throwingLog }).send('user@example.com', 'test', {}),
+    ).toEqual({
+      ok: true,
+      messageId: 'msg-1',
+    });
+  });
+
+  it('normalizes and checks a vault URL given directly', async () => {
+    const { sent, transport } = recordingTransport();
+    const mailer = new Mailer({
+      transport,
+      vaultUrl: 'https://vault.example.test/path',
+      log: () => {},
+    });
+    await mailer.send('user@example.com', 'verifyEmail', sampleData.verifyEmail);
+    expect(sent[0]!.message.text).toContain('https://vault.example.test/#/verify-email/?');
+    expect(() => new Mailer({ vaultUrl: 'http://vault.example.test' })).toThrow('https');
+  });
+
   it('reports ok without a message id when the transport returns none', async () => {
     const { transport } = recordingTransport({});
     const mailer = new Mailer({ transport, log: () => {} });
@@ -210,9 +249,58 @@ describe('SesTransport', () => {
     ).rejects.toThrow('x');
   });
 
-  it('builds a real SES client with bounded retries when none is given', async () => {
+  it('builds a real SES client when none is given', () => {
     const transport = new SesTransport({ sender: parseSender('no-reply@example.test') });
     expect(transport).toBeInstanceOf(SesTransport);
+  });
+
+  it('makes one attempt, with timeouts that actually abort', () => {
+    expect(SES_CLIENT_CONFIG).toEqual({
+      maxAttempts: 1,
+      requestHandler: {
+        connectionTimeout: 1_000,
+        requestTimeout: 3_000,
+        throwOnRequestTimeout: true,
+      },
+    });
+  });
+
+  describe('against an SES endpoint that never answers', () => {
+    let server: Server | undefined;
+    afterEach(() => {
+      server?.closeAllConnections();
+      server?.close();
+    });
+
+    it('gives up after the request timeout, without retrying', async () => {
+      let requests = 0;
+      server = createServer(() => {
+        requests += 1; // accept the request and never respond
+      });
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      const client = new SESv2Client({
+        ...SES_CLIENT_CONFIG,
+        region: 'us-west-2',
+        endpoint: `http://127.0.0.1:${port}`,
+        credentials: { accessKeyId: 'AKIDTEST', secretAccessKey: 'test' },
+      });
+      const { records, log } = recordingLog();
+      const mailer = new Mailer({
+        transport: new SesTransport({ sender: parseSender('no-reply@example.test'), client }),
+        log,
+      });
+      const started = Date.now();
+      expect(await mailer.send('user@example.com', 'test', {})).toEqual({
+        ok: false,
+        reason: 'send-failed',
+      });
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(2_900);
+      expect(elapsed).toBeLessThan(6_000);
+      expect(requests).toBe(1);
+      expect(records[0]).toMatchObject({ msg: 'mail.failed', errorName: 'TimeoutError' });
+    }, 10_000);
   });
 });
 
@@ -276,6 +364,15 @@ describe('addresses', () => {
     `${'a'.repeat(65)}@example.com`,
     `user@${'a'.repeat(250)}.com`,
     'a@b@example.com',
+    `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.com`,
+    'user@example.com\n',
+    'user@exam\tple.com',
+    'user@example.co\u00AD',
+    'user@example.com ',
+    'user@ab.-com',
+    'user@ab.c-',
+    'user@10.0.0.10',
+    'user@example.123',
   ])('refuses %j', (input) => {
     expect(() => normalizeAddress(input)).toThrow(InvalidEmailAddressError);
   });
@@ -297,6 +394,32 @@ describe('addresses', () => {
     });
   });
 
+  it('unescapes quoted display names', () => {
+    const sender = parseSender('"Foo \\"Bar\\" \\\\ baz" <a@example.test>');
+    expect(sender.name).toBe('Foo "Bar" \\ baz');
+    expect(formatSender(sender)).toBe('"Foo \\"Bar\\" \\\\ baz" <a@example.test>');
+  });
+
+  it('refuses stray quotes and display names over 64 characters', () => {
+    expect(() => parseSender('"Foo <a@example.test>')).toThrow(InvalidEmailAddressError);
+    expect(() => parseSender(`${'n'.repeat(65)} <a@example.test>`)).toThrow('64');
+  });
+
+  it('splits long non-ASCII display names into encoded words of at most 75 characters', () => {
+    const name = 'Ä'.repeat(40);
+    const formatted = formatSender(parseSender(`${name} <a@example.test>`));
+    const words = formatted.replace(' <a@example.test>', '').split(' ');
+    expect(words.length).toBeGreaterThan(1);
+    for (const word of words) {
+      expect(word.length).toBeLessThanOrEqual(75);
+      expect(word).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=$/);
+    }
+    const decoded = words
+      .map((w) => Buffer.from(w.slice(10, -2), 'base64').toString('utf8'))
+      .join('');
+    expect(decoded).toBe(name);
+  });
+
   it('refuses display names with control characters or angle brackets', () => {
     expect(() => parseSender('Evil\r\nBcc: x <no-reply@example.test>')).toThrow(
       InvalidEmailAddressError,
@@ -305,8 +428,15 @@ describe('addresses', () => {
   });
 
   it('quotes ASCII display names and RFC 2047 encodes others', () => {
-    expect(formatSender(parseSender('Say "hi" \\ there <a@example.test>'))).toBe(
-      '"Say \\"hi\\" \\\\ there" <a@example.test>',
+    expect(
+      formatSender({
+        name: 'Say "hi" \\ there',
+        address: 'a@example.test',
+        domain: 'example.test',
+      }),
+    ).toBe('"Say \\"hi\\" \\\\ there" <a@example.test>');
+    expect(formatSender(parseSender('Ampwarden <a@example.test>'))).toBe(
+      '"Ampwarden" <a@example.test>',
     );
     expect(formatSender(parseSender('Tresor Zürich <a@example.test>'))).toBe(
       `=?UTF-8?B?${Buffer.from('Tresor Zürich').toString('base64')}?= <a@example.test>`,

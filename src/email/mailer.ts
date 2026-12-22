@@ -22,6 +22,17 @@ const defaultLog: LogFn = (record) => {
   process.stdout.write(`${JSON.stringify(record)}\n`);
 };
 
+/**
+ * One attempt, with short timeouts: email runs inside request handlers, so a slow SES must not
+ * hold a login response near the Lambda timeout, and SendEmail has no idempotency token, so a
+ * retried request could deliver the same message twice. `throwOnRequestTimeout` is what makes
+ * `requestTimeout` abort the request; without it the SDK only logs a warning.
+ */
+export const SES_CLIENT_CONFIG = {
+  maxAttempts: 1,
+  requestHandler: { connectionTimeout: 1_000, requestTimeout: 3_000, throwOnRequestTimeout: true },
+} as const;
+
 const utf8 = (data: string) => ({ Data: data, Charset: 'UTF-8' });
 
 /** Sends through SES v2 `SendEmail` with the simple (subject, text, HTML) content type. */
@@ -37,14 +48,7 @@ export class SesTransport implements MailTransport {
   }) {
     this.#from = formatSender(options.sender);
     this.#configurationSet = options.configurationSet;
-    this.#client =
-      options.client ??
-      new SESv2Client({
-        // At most one retry, with short timeouts: email runs inside request handlers, and a
-        // slow SES must not hold a login response near the Lambda timeout.
-        maxAttempts: 2,
-        requestHandler: { connectionTimeout: 1_000, requestTimeout: 3_000 },
-      });
+    this.#client = options.client ?? new SESv2Client(SES_CLIENT_CONFIG);
   }
 
   async send(to: string, message: EmailMessage): Promise<{ messageId?: string }> {
@@ -78,8 +82,17 @@ export class Mailer {
 
   constructor(options: { transport?: MailTransport; vaultUrl?: string; log?: LogFn } = {}) {
     this.#transport = options.transport;
-    this.#vaultUrl = options.vaultUrl;
-    this.#log = options.log ?? defaultLog;
+    this.#vaultUrl =
+      options.vaultUrl === undefined ? undefined : normalizeVaultUrl(options.vaultUrl);
+    const log = options.log ?? defaultLog;
+    // A logger that throws must not break send()'s never-throw contract.
+    this.#log = (record) => {
+      try {
+        log(record);
+      } catch {
+        // Nothing sensible to do: the record is lost.
+      }
+    };
   }
 
   /** False when no sender is configured; callers can skip work that only exists to send mail. */
