@@ -1,5 +1,6 @@
 import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
+import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { api } from './functions/api/resource';
 import { identity } from './functions/identity/resource';
 
@@ -17,3 +18,7 @@ const backend = defineBackend({
 for (const fn of [backend.identity, backend.api]) {
   fn.resources.cfnResources.cfnFunction.runtime = Runtime.NODEJS_26_X.name;
 }
+
+// Transactional email through SES (#12). Both routers send mail: identity for registration,
+// new-device and two-step login codes, api for account, organization and emergency access mail.
+configureEmail([backend.identity, backend.api], emailSettingsFromEnv());
