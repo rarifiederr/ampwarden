@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -36,6 +36,7 @@ jobs:
       - name: Check
         run: npm run check
 
-      # Only runtime dependencies ship to Lambda; dev tooling advisories don't fail the build.
+      # Audits `dependencies`: packages the Lambdas import at runtime belong there
+      # (CONTRIBUTING.md). Build tooling stays in devDependencies and isn't gated here.
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=high

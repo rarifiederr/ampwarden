@@ -89,21 +89,37 @@ The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 - **GitHub Actions** (`.github/workflows/ci.yml`) runs `npm ci`, `npm run check`
   and `npm audit --omit=dev --audit-level=high` on every pull request and on
   pushes to `main` and `dev`. It is one job with the npm cache, to keep the
-  Actions bill small.
+  Actions bill small. The audit covers `dependencies`, where packages the
+  Lambdas import at runtime belong (see `CONTRIBUTING.md`); build tooling stays
+  in `devDependencies`.
 - **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped updates for
-  npm packages and GitHub Actions.
+  npm packages and GitHub Actions, and waits at least a week after a release
+  before proposing it.
 - **Amplify Hosting** builds connected branches with `amplify.yml`, which runs
-  `npx ampx pipeline-deploy` for the branch: `main` deploys production
-  (`vault.rarifiederr.com`) and `dev` deploys staging
-  (`vault-dev.rarifiederr.com`). The web vault is served by the backend's own
-  CloudFront distribution (ADR 3), so Amplify Hosting publishes only a
-  placeholder page.
+  `ampx pipeline-deploy` for the branch: `main` is production and `dev` is
+  staging. Per ADR 3 these will serve `vault.rarifiederr.com` and
+  `vault-dev.rarifiederr.com` from the backend's own CloudFront distribution
+  once #21 and #22 land, so Amplify Hosting publishes only a placeholder page.
 
 Connecting Amplify Hosting is a one-time console step for the AWS account
-owner: in the Amplify console, create an app from the GitHub repository,
-connect the `main` and `dev` branches, and give the app a service role that
-can deploy the backend (the console offers to create one). Amplify picks up
-`amplify.yml` from the repository.
+owner: create an app from the GitHub repository, connect the `main` and `dev`
+branches, use the Amazon Linux 2023 build image (Node 26 doesn't run on the
+older Amazon Linux 2 image), and give the app a service role that can deploy
+the backend. Amplify picks up `amplify.yml` from the repository.
+
+Every build command, including npm install scripts, runs with that service
+role's AWS credentials, in the account that holds vault data and signing keys.
+So:
+
+- **Never turn on branch auto-detection or pull-request previews.** On a public
+  repository they would build untrusted code with the service role.
+- **Protect `main` and `dev`.** Amplify builds every push to a connected branch
+  whether or not CI passed, and reads `amplify.yml` from that branch. Require
+  pull requests and a passing `check` status, and block force-pushes, on both.
+- **Prefer a dedicated AWS account** for Ampwarden (ideally one for staging and
+  one for production), or scope the service role down. The console's default
+  role together with CDK bootstrap's default execution role is close to
+  account administrator.
 
 ### Layout
 

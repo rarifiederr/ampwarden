@@ -1,7 +1,12 @@
 # Amplify Hosting build spec. Each connected branch deploys its own backend:
 # main is production, dev is staging (docs/ARCHITECTURE.md, ADR 3).
-# The web vault is served by the backend's CloudFront distribution, not by
-# Amplify Hosting, so the frontend phase only publishes a placeholder page.
+# The web vault will be served by the backend's CloudFront distribution (ADR 3,
+# #21, #22), not by Amplify Hosting, so the frontend phase only publishes a
+# placeholder page.
+#
+# These commands, and npm install scripts, run with the Amplify service role's
+# AWS credentials. See "CI and branch deployments" in README.md before
+# connecting a branch.
 version: 1
 backend:
   phases:
@@ -13,7 +18,8 @@ backend:
         - npm ci --cache .npm --prefer-offline
     build:
       commands:
-        - npx ampx pipeline-deploy --branch "$AWS_BRANCH" --app-id "$AWS_APP_ID"
+        # --no: fail rather than download ampx if the local install is missing.
+        - npx --no ampx pipeline-deploy --branch "$AWS_BRANCH" --app-id "$AWS_APP_ID"
 frontend:
   phases:
     build:

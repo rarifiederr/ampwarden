@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 // Guards the CI and deploy configuration (#6) against silent weakening:
 // these files only run on GitHub and Amplify Hosting, so nothing else tests them.
 
+// `yaml` parses YAML 1.2, so the workflow's `on:` key stays a string (YAML 1.1 reads it as true).
 const readYaml = (path: string) => parse(readFileSync(path, 'utf8')) as Record<string, any>;
 
 type Step = { uses?: string; run?: string; with?: Record<string, unknown> };
@@ -19,6 +20,12 @@ describe('GitHub Actions CI workflow', () => {
     expect(workflow.on).toHaveProperty('pull_request');
     expect(workflow.on.pull_request?.branches).toBeUndefined();
     expect(workflow.on.push.branches).toEqual(expect.arrayContaining(['main', 'dev']));
+  });
+
+  it('cancels superseded pull request runs but never pushes to main or dev', () => {
+    expect(workflow.concurrency['cancel-in-progress']).toBe(
+      "${{ github.event_name == 'pull_request' }}",
+    );
   });
 
   it('never runs untrusted PR code with a privileged trigger or token', () => {
@@ -78,7 +85,7 @@ describe('Amplify Hosting build spec', () => {
 
   it('deploys the backend of the branch being built', () => {
     expect(backend).toContain(
-      'npx ampx pipeline-deploy --branch "$AWS_BRANCH" --app-id "$AWS_APP_ID"',
+      'npx --no ampx pipeline-deploy --branch "$AWS_BRANCH" --app-id "$AWS_APP_ID"',
     );
   });
 
@@ -96,5 +103,11 @@ describe('Dependabot', () => {
       (update) => update['package-ecosystem'],
     );
     expect(ecosystems).toEqual(expect.arrayContaining(['npm', 'github-actions']));
+  });
+
+  it('waits at least a week before proposing a new release', () => {
+    for (const update of config.updates as { cooldown?: { 'default-days'?: number } }[]) {
+      expect(update.cooldown?.['default-days']).toBeGreaterThanOrEqual(7);
+    }
   });
 });
