@@ -17,6 +17,13 @@ licensed the same way.
 - Third-party data and builds (the web vault, equivalent-domains data) are
   shipped as separate, unmodified artifacts under their own licenses.
 
+## Dependencies
+
+Packages the Lambdas import at runtime go in `dependencies`; build, test and
+deploy tooling goes in `devDependencies`. CI audits `dependencies` with
+`npm audit --omit=dev --audit-level=high`, so a runtime package left in
+`devDependencies` escapes that check.
+
 ## Security
 
 Never log request or response bodies; they contain key material and encrypted

@@ -1,0 +1,35 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Wait before proposing a new release, so a compromised version is usually
+    # caught upstream before it reaches a credentialed Amplify build.
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    open-pull-requests-limit: 5
+    groups:
+      amplify-and-cdk:
+        patterns:
+          - '@aws-amplify/*'
+          - 'aws-cdk-lib'
+          - 'constructs'
+      dev-tooling:
+        dependency-type: development
+        exclude-patterns:
+          - '@aws-amplify/*'
+          - 'aws-cdk-lib'
+          - 'constructs'
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']

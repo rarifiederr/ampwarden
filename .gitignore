@@ -28,3 +28,6 @@ coverage/
 .DS_Store
 .idea/
 .vscode/
+
+# npm cache used by Amplify Hosting builds
+.npm/

@@ -1,0 +1,42 @@
+# Checks every pull request and every push to main and dev.
+# Kept to one job with the npm cache to stay inside the Actions budget (#6).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # Lint, typecheck, format check and tests (the tests include an offline synth).
+      - name: Check
+        run: npm run check
+
+      # Audits `dependencies`: packages the Lambdas import at runtime belong there
+      # (CONTRIBUTING.md). Build tooling stays in devDependencies and isn't gated here.
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
