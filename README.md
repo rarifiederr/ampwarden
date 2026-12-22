@@ -101,11 +101,16 @@ The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
   `vault-dev.rarifiederr.com` from the backend's own CloudFront distribution
   once #21 and #22 land, so Amplify Hosting publishes only a placeholder page.
 
-Connecting Amplify Hosting is a one-time console step for the AWS account
-owner: create an app from the GitHub repository, connect the `main` and `dev`
-branches, use the Amazon Linux 2023 build image (Node 26 doesn't run on the
-older Amazon Linux 2 image), and give the app a service role that can deploy
-the backend. Amplify picks up `amplify.yml` from the repository.
+Amplify Hosting is connected in a dedicated AWS account, in `us-west-2`. To set
+it up again elsewhere, bootstrap CDK in the account and region, create an
+Amplify app from the GitHub repository, connect the `main` and `dev` branches,
+use the Amazon Linux 2023 build image (Node 26 doesn't run on the older Amazon
+Linux 2 image), and give the app a service role that can deploy the backend.
+Amplify picks up `amplify.yml` from the repository, which also installs
+`libatomic`: Node 26 needs it and the build image doesn't include it.
+
+Changes go to `dev` first. Once staging has deployed, promote them with a pull
+request from `dev` to `main`.
 
 Every build command, including npm install scripts, runs with that service
 role's AWS credentials, in the account that holds vault data and signing keys.
