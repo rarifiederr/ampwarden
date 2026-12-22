@@ -1,0 +1,41 @@
+# Checks every pull request and every push to main and dev.
+# Kept to one job with the npm cache to stay inside the Actions budget (#6).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # Lint, typecheck, format check and tests (the tests include an offline synth).
+      - name: Check
+        run: npm run check
+
+      # Only runtime dependencies ship to Lambda; dev tooling advisories don't fail the build.
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high

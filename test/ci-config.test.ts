@@ -1,0 +1,100 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+
+// Guards the CI and deploy configuration (#6) against silent weakening:
+// these files only run on GitHub and Amplify Hosting, so nothing else tests them.
+
+const readYaml = (path: string) => parse(readFileSync(path, 'utf8')) as Record<string, any>;
+
+type Step = { uses?: string; run?: string; with?: Record<string, unknown> };
+
+describe('GitHub Actions CI workflow', () => {
+  const workflow = readYaml('.github/workflows/ci.yml');
+  const jobs = Object.values(workflow.jobs as Record<string, { steps: Step[] }>);
+  const steps = jobs.flatMap((job) => job.steps);
+  const runs = steps.flatMap((step) => (step.run ? [step.run.trim()] : []));
+
+  it('runs on every pull request and on pushes to main and dev', () => {
+    expect(workflow.on).toHaveProperty('pull_request');
+    expect(workflow.on.pull_request?.branches).toBeUndefined();
+    expect(workflow.on.push.branches).toEqual(expect.arrayContaining(['main', 'dev']));
+  });
+
+  it('never runs untrusted PR code with a privileged trigger or token', () => {
+    expect(workflow.on).not.toHaveProperty('pull_request_target');
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+    const checkout = steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    expect(checkout?.with?.['persist-credentials']).toBe(false);
+  });
+
+  it('stays a single lean job with the npm cache', () => {
+    expect(jobs).toHaveLength(1);
+    const setupNode = steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+    expect(setupNode?.with).toMatchObject({ 'node-version-file': '.nvmrc', cache: 'npm' });
+  });
+
+  it('installs from the lockfile and runs the full check and a runtime audit', () => {
+    expect(runs).toEqual(
+      expect.arrayContaining([
+        'npm ci',
+        'npm run check',
+        'npm audit --omit=dev --audit-level=high',
+      ]),
+    );
+    expect(runs.indexOf('npm ci')).toBeLessThan(runs.indexOf('npm run check'));
+    expect(steps.some((step) => 'continue-on-error' in step)).toBe(false);
+  });
+
+  it('checks lint, types, formatting and tests through npm run check', () => {
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    const check = pkg.scripts.check?.split('&&').map((part) => part.trim());
+    expect(check).toEqual(
+      expect.arrayContaining([
+        'npm run lint',
+        'npm run typecheck',
+        'npm run format:check',
+        'npm test',
+      ]),
+    );
+  });
+});
+
+describe('Amplify Hosting build spec', () => {
+  const spec = readYaml('amplify.yml');
+  const backend = [
+    ...(spec.backend.phases.preBuild?.commands ?? []),
+    ...spec.backend.phases.build.commands,
+  ] as string[];
+
+  it('installs the Node version from .nvmrc before installing dependencies', () => {
+    const nvm = backend.findIndex((cmd) => cmd.trim() === 'nvm install');
+    const install = backend.findIndex((cmd) => cmd.startsWith('npm ci'));
+    expect(nvm).toBeGreaterThanOrEqual(0);
+    expect(nvm).toBeLessThan(install);
+  });
+
+  it('deploys the backend of the branch being built', () => {
+    expect(backend).toContain(
+      'npx ampx pipeline-deploy --branch "$AWS_BRANCH" --app-id "$AWS_APP_ID"',
+    );
+  });
+
+  it('publishes a frontend artifact so the Amplify build can complete', () => {
+    expect(spec.frontend.artifacts.baseDirectory).toBe('dist');
+    expect(spec.frontend.phases.build.commands.join('\n')).toContain('dist/index.html');
+  });
+});
+
+describe('Dependabot', () => {
+  const config = readYaml('.github/dependabot.yml');
+
+  it('updates npm packages and GitHub Actions', () => {
+    const ecosystems = (config.updates as { 'package-ecosystem': string }[]).map(
+      (update) => update['package-ecosystem'],
+    );
+    expect(ecosystems).toEqual(expect.arrayContaining(['npm', 'github-actions']));
+  });
+});

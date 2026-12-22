@@ -84,6 +84,27 @@ there. `ampx sandbox` watches only `amplify/`, so after editing shared code in
 The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.
 
+### CI and branch deployments
+
+- **GitHub Actions** (`.github/workflows/ci.yml`) runs `npm ci`, `npm run check`
+  and `npm audit --omit=dev --audit-level=high` on every pull request and on
+  pushes to `main` and `dev`. It is one job with the npm cache, to keep the
+  Actions bill small.
+- **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped updates for
+  npm packages and GitHub Actions.
+- **Amplify Hosting** builds connected branches with `amplify.yml`, which runs
+  `npx ampx pipeline-deploy` for the branch: `main` deploys production
+  (`vault.rarifiederr.com`) and `dev` deploys staging
+  (`vault-dev.rarifiederr.com`). The web vault is served by the backend's own
+  CloudFront distribution (ADR 3), so Amplify Hosting publishes only a
+  placeholder page.
+
+Connecting Amplify Hosting is a one-time console step for the AWS account
+owner: in the Amplify console, create an app from the GitHub repository,
+connect the `main` and `dev` branches, and give the app a service role that
+can deploy the backend (the console offers to create one). Amplify picks up
+`amplify.yml` from the repository.
+
 ### Layout
 
 | Path                                                       | Contents                                                             |
