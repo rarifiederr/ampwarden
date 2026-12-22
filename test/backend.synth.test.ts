@@ -35,15 +35,56 @@ afterAll(() => {
 });
 
 describe('synthesized backend', () => {
-  it('defines the identity and api router Lambdas on Node 26 within the HTTP API timeout', () => {
+  it('defines the router Lambdas on Node 26 within the HTTP API timeout', () => {
     const functions = resources.filter((r) => r.Type === 'AWS::Lambda::Function');
-    const routers = functions.filter((fn) => ['identity', 'api'].includes(friendlyName(fn) ?? ''));
-    expect(routers.map(friendlyName).toSorted()).toEqual(['api', 'identity']);
-    expect(routers).toHaveLength(2);
+    const routers = functions.filter((fn) =>
+      ['identity', 'api', 'icons'].includes(friendlyName(fn) ?? ''),
+    );
+    expect(routers.map(friendlyName).toSorted()).toEqual(['api', 'icons', 'identity']);
+    expect(routers).toHaveLength(3);
     for (const fn of routers) {
       expect(fn.Properties?.Runtime).toBe('nodejs26.x');
       expect(fn.Properties?.Timeout).toBeLessThan(30);
     }
+  });
+
+  it('defines one HTTP API with a catch-all route per router', () => {
+    const apis = resources.filter((r) => r.Type === 'AWS::ApiGatewayV2::Api');
+    expect(apis).toHaveLength(1);
+    expect(apis[0]?.Properties?.ProtocolType).toBe('HTTP');
+    // No gateway CORS: the Lambdas answer preflights for extension origins.
+    expect(apis[0]?.Properties?.CorsConfiguration).toBeUndefined();
+
+    const routes = resources.filter((r) => r.Type === 'AWS::ApiGatewayV2::Route');
+    expect(routes.map((r) => r.Properties?.RouteKey).toSorted()).toEqual([
+      'ANY /api/{proxy+}',
+      'ANY /icons/{proxy+}',
+      'ANY /identity/{proxy+}',
+    ]);
+    for (const route of routes) {
+      expect(route.Properties?.AuthorizationType ?? 'NONE').toBe('NONE');
+    }
+
+    const integrations = resources.filter((r) => r.Type === 'AWS::ApiGatewayV2::Integration');
+    expect(integrations).toHaveLength(3);
+    for (const integration of integrations) {
+      expect(integration.Properties?.IntegrationType).toBe('AWS_PROXY');
+      expect(integration.Properties?.PayloadFormatVersion).toBe('2.0');
+    }
+
+    const stages = resources.filter((r) => r.Type === 'AWS::ApiGatewayV2::Stage');
+    expect(stages).toHaveLength(1);
+    expect(stages[0]?.Properties?.StageName).toBe('$default');
+    expect(stages[0]?.Properties?.AutoDeploy).toBe(true);
+  });
+
+  it('lets API Gateway invoke each router Lambda', () => {
+    const permissions = resources.filter(
+      (r) =>
+        r.Type === 'AWS::Lambda::Permission' &&
+        r.Properties?.Principal === 'apigateway.amazonaws.com',
+    );
+    expect(permissions).toHaveLength(3);
   });
 
   it('gives every Lambda log group a finite retention', () => {

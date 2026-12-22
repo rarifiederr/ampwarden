@@ -1,18 +1,23 @@
-import type { APIGatewayProxyEventV2 } from 'aws-lambda';
+import type { LambdaEvent } from '@hono/aws-lambda';
+
+export interface EventOptions {
+  headers?: Record<string, string>;
+  body?: string;
+  isBase64Encoded?: boolean;
+  rawQueryString?: string;
+  requestId?: string;
+}
 
 /** Builds an API Gateway HTTP API (payload v2) event for handler tests. */
-export function makeEvent(
-  method: string,
-  path: string,
-  overrides: Partial<APIGatewayProxyEventV2> = {},
-): APIGatewayProxyEventV2 {
+export function makeEvent(method: string, path: string, options: EventOptions = {}): LambdaEvent {
   return {
     version: '2.0',
     routeKey: '$default',
     rawPath: path,
-    rawQueryString: '',
-    headers: {},
-    isBase64Encoded: false,
+    rawQueryString: options.rawQueryString ?? '',
+    headers: options.headers ?? {},
+    body: options.body ?? null,
+    isBase64Encoded: options.isBase64Encoded ?? false,
     requestContext: {
       accountId: '123456789012',
       apiId: 'test',
@@ -25,12 +30,11 @@ export function makeEvent(
         sourceIp: '192.0.2.1',
         userAgent: 'vitest',
       },
-      requestId: 'test-request',
+      requestId: options.requestId ?? 'test-request',
       routeKey: '$default',
       stage: '$default',
       time: '21/Dec/2026:00:00:00 +0000',
       timeEpoch: 1_797_811_200_000,
     },
-    ...overrides,
-  };
+  } as unknown as LambdaEvent;
 }
