@@ -34,8 +34,9 @@ key. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 
 ## Development
 
-You need Node.js 26 (see `.nvmrc`; `nvm use` picks it up) and, for a cloud
-sandbox, an AWS profile set up for Amplify (see
+You need Node.js 26 (see `.nvmrc`; `nvm use` picks it up), Java 17 or newer for
+the repository tests (they start DynamoDB Local from the `dynamo-db-local` dev
+dependency, which bundles the jar), and, for a cloud sandbox, an AWS profile set up for Amplify (see
 [Configure AWS for local development](https://docs.amplify.aws/react/start/account-setup/)).
 
 ```sh
@@ -48,11 +49,19 @@ npm run synth       # synthesize the backend to cdk.out/ without AWS credentials
 npm run check       # lint, typecheck, format check and tests (the tests include a synth)
 ```
 
+The tests start one in-memory DynamoDB Local for the run. To use one you started
+yourself (for example the `amazon/dynamodb-local` container), set
+`DYNAMODB_ENDPOINT=http://localhost:8000` (DynamoDB Local only: some tests read a
+GSI right after writing, which real DynamoDB makes eventually consistent). The
+table layout is in
+[docs/data-model.md](docs/data-model.md).
+
 ### Dev container
 
 `.devcontainer/` defines a self-contained development environment: Ubuntu 24.04
 with Node 26 (matching `.nvmrc`), the Claude Code CLI, the GitHub CLI and the
-AWS CLI. In VS Code, run **Dev Containers: Reopen in Container**. The container
+AWS CLI, and a Java runtime for DynamoDB Local. In VS Code, run **Dev Containers:
+Reopen in Container**. The container
 runs `npm ci` when it's created.
 
 - **Git over SSH:** VS Code forwards your host's SSH agent, so `git push` uses
@@ -134,6 +143,7 @@ So:
 | `amplify/functions/identity`                               | Router Lambda for `/identity/*`                                      |
 | `amplify/functions/api`                                    | Router Lambda for `/api/*`                                           |
 | `amplify/custom/`                                          | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
+| `amplify/custom/data.ts`                                   | The DynamoDB table and its KMS key                                   |
 | `src/http`, `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
 | `test/`                                                    | Vitest tests                                                         |
 
