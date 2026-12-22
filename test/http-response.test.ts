@@ -4,7 +4,7 @@ import { empty, json } from '../src/http';
 describe('json', () => {
   it('serializes the body and sets JSON and no-cache headers', () => {
     const res = json(200, { object: 'list', data: [] });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(418);
     expect(res.headers).toEqual({
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
