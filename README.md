@@ -84,6 +84,13 @@ there. `ampx sandbox` watches only `amplify/`, so after editing shared code in
 The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.
 
+`amplify_outputs.json` has the HTTP API's URL under `custom.apiUrl`; check a
+deployment with `curl "$(jq -r .custom.apiUrl amplify_outputs.json)/api/alive"`.
+Until the CloudFront distribution lands (#22), that URL is the server URL to give
+a Bitwarden client. The routers allow CORS from the official browser extensions
+and from the `VAULT_ORIGIN` environment variable, which #22 sets to the vault
+hostname.
+
 ### CI and branch deployments
 
 - **GitHub Actions** (`.github/workflows/ci.yml`) runs `npm ci`, `npm run check`
@@ -101,11 +108,16 @@ The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
   `vault-dev.rarifiederr.com` from the backend's own CloudFront distribution
   once #21 and #22 land, so Amplify Hosting publishes only a placeholder page.
 
-Connecting Amplify Hosting is a one-time console step for the AWS account
-owner: create an app from the GitHub repository, connect the `main` and `dev`
-branches, use the Amazon Linux 2023 build image (Node 26 doesn't run on the
-older Amazon Linux 2 image), and give the app a service role that can deploy
-the backend. Amplify picks up `amplify.yml` from the repository.
+Amplify Hosting is connected in a dedicated AWS account, in `us-west-2`. To set
+it up again elsewhere, bootstrap CDK in the account and region, create an
+Amplify app from the GitHub repository, connect the `main` and `dev` branches,
+use the Amazon Linux 2023 build image (Node 26 doesn't run on the older Amazon
+Linux 2 image), and give the app a service role that can deploy the backend.
+Amplify picks up `amplify.yml` from the repository, which also installs
+`libatomic`: Node 26 needs it and the build image doesn't include it.
+
+Changes go to `dev` first. Once staging has deployed, promote them with a pull
+request from `dev` to `main`.
 
 Every build command, including npm install scripts, runs with that service
 role's AWS credentials, in the account that holds vault data and signing keys.
@@ -123,14 +135,17 @@ So:
 
 ### Layout
 
-| Path                                                       | Contents                                                             |
-| ---------------------------------------------------------- | -------------------------------------------------------------------- |
-| `amplify/backend.ts`                                       | Backend definition (`defineBackend`)                                 |
-| `amplify/functions/identity`                               | Router Lambda for `/identity/*`                                      |
-| `amplify/functions/api`                                    | Router Lambda for `/api/*`                                           |
-| `amplify/custom/`                                          | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
-| `src/http`, `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
-| `test/`                                                    | Vitest tests                                                         |
+| Path                                           | Contents                                                             |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| `amplify/backend.ts`                           | Backend definition (`defineBackend`)                                 |
+| `amplify/functions/identity`                   | Router Lambda for `/identity/*`                                      |
+| `amplify/functions/api`                        | Router Lambda for `/api/*`                                           |
+| `amplify/functions/icons`                      | Router Lambda for `/icons/*`                                         |
+| `amplify/custom/http-api.ts`                   | API Gateway HTTP API with a catch-all route per router Lambda        |
+| `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
+| `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |
+| `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
+| `test/`                                        | Vitest tests                                                         |
 
 ## Prior art
 
