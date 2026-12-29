@@ -107,6 +107,12 @@ describe('Dependabot', () => {
     expect(ecosystems).toEqual(expect.arrayContaining(['npm', 'github-actions']));
   });
 
+  it('sends version updates to dev, so they reach staging first', () => {
+    for (const update of config.updates as { 'target-branch'?: string }[]) {
+      expect(update['target-branch']).toBe('dev');
+    }
+  });
+
   it('waits at least a week before proposing a new release', () => {
     for (const update of config.updates as { cooldown?: { 'default-days'?: number } }[]) {
       expect(update.cooldown?.['default-days']).toBeGreaterThanOrEqual(7);
