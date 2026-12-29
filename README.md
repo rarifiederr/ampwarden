@@ -100,8 +100,9 @@ hostname.
   Lambdas import at runtime belong (see `CONTRIBUTING.md`); build tooling stays
   in `devDependencies`.
 - **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped updates for
-  npm packages and GitHub Actions, and waits at least a week after a release
-  before proposing it.
+  npm packages and GitHub Actions against `dev`, and waits at least a week after
+  a release before proposing it. Security updates always target `main`, the
+  default branch.
 - **Amplify Hosting** builds connected branches with `amplify.yml`, which runs
   `ampx pipeline-deploy` for the branch: `main` is production and `dev` is
   staging. Per ADR 3 these will serve `vault.rarifiederr.com` and
