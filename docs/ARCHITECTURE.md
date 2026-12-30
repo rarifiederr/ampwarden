@@ -3,9 +3,10 @@
 Status: accepted direction. Decided so far: AGPL-3.0-only license
 ([ADR 1](adr/0001-license.md)), DynamoDB ([ADR 2](adr/0002-data-store.md)),
 one CloudFront distribution per environment with deploy-time hostnames
-([ADR 3](adr/0003-edge.md)). Ampwarden is self-hostable: every owner-specific
-value is an `AMPWARDEN_*` deploy-time setting, and `rarifiederr.com` values in
-these docs are examples from the reference deployment.
+([ADR 3](adr/0003-edge.md)). Ampwarden is self-hostable: owner-specific values
+are deploy-time `AMPWARDEN_*` settings or SSM parameters, never committed values,
+and `rarifiederr.com` values in these docs are examples from the reference
+deployment.
 
 ## 1. What a Bitwarden-compatible server has to do
 
@@ -45,7 +46,7 @@ signing, TOTP/WebAuthn verification and Send access passwords.
 ## 3. AWS layout
 
 ```
-                       Route 53  vault.example.com (AMPWARDEN_VAULT_HOSTNAME)
+                DNS (Route 53 optional)  vault.example.com (AMPWARDEN_VAULT_HOSTNAME)
                               |
                          CloudFront  (ACM cert, security headers, optional WAF)
      /               /api/*  /identity/*        /icons/*        /notifications/*
@@ -83,9 +84,12 @@ Web vault and API must share an origin (the web vault calls `/api` and
 `/identity` relative to itself). One CloudFront distribution per environment,
 owned by the backend stack: the web vault in S3 is the default behavior, with
 path behaviors for `/api/*`, `/identity/*`, `/icons/*` and `/notifications/*`.
-Hostnames are deploy-time settings per branch (`AMPWARDEN_VAULT_HOSTNAME`, with
-`AMPWARDEN_HOSTED_ZONE` or `AMPWARDEN_CERTIFICATE_ARN`); with none set the vault
-is served on the distribution's `*.cloudfront.net` name. The reference
+Once #22 lands, hostnames are deploy-time settings per branch:
+`AMPWARDEN_VAULT_HOSTNAME`, together with either `AMPWARDEN_HOSTED_ZONE` (a
+Route 53 public hosted zone, from which the stack creates a us-east-1
+certificate) or `AMPWARDEN_CERTIFICATE_ARN` (an existing ACM certificate in
+us-east-1, for DNS elsewhere). With none set, the vault is served on the
+distribution's `*.cloudfront.net` name. The reference
 deployment uses `vault.rarifiederr.com` and `vault-dev.rarifiederr.com`. Amplify
 Hosting runs the CI/CD pipeline (backend deploy per branch) and can host the
 admin console. Proxying the API through Amplify Hosting rewrites was
@@ -150,8 +154,9 @@ uploads and expired Sends. Downloads return short-lived presigned URLs
 
 SES in the deployment's region. The sender (`AMPWARDEN_MAIL_FROM`) and an
 optional configuration set for bounce and complaint events
-(`AMPWARDEN_MAIL_CONFIGURATION_SET`) are deploy-time settings; the deployer
-verifies the sender's domain in SES. With no sender, email is off. Templates for
+(`AMPWARDEN_MAIL_CONFIGURATION_SET`) are deploy-time settings; see
+[docs/email.md](email.md) for the SES prerequisites. With no sender, email is
+off. Templates for
 verification, new-device login, 2FA codes, invites, emergency access and
 password hints.
 
@@ -179,8 +184,8 @@ push relay with an installation id and key from bitwarden.com/host.
   encrypted vault data.
 - Least-privilege IAM per Lambda; KMS key policies restrict `Sign` to the
   identity Lambda.
-- Settings and secrets (signup allowlist, SES sender settings, push
-  installation key) in SSM Parameter Store, SecureString where secret.
+- Runtime settings and secrets (signup allowlist, push installation key) in
+  SSM Parameter Store, SecureString where secret.
 - Security headers and a strict CSP for the web vault.
 - Icon fetching is an SSRF risk: block private and link-local addresses,
   limit redirects, size and time.
