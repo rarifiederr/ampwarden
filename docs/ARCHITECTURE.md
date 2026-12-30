@@ -2,8 +2,10 @@
 
 Status: accepted direction. Decided so far: AGPL-3.0-only license
 ([ADR 1](adr/0001-license.md)), DynamoDB ([ADR 2](adr/0002-data-store.md)),
-one CloudFront distribution at `vault.rarifiederr.com`
-([ADR 3](adr/0003-edge.md)).
+one CloudFront distribution per environment with deploy-time hostnames
+([ADR 3](adr/0003-edge.md)). Ampwarden is self-hostable: every owner-specific
+value is an `AMPWARDEN_*` deploy-time setting, and `rarifiederr.com` values in
+these docs are examples from the reference deployment.
 
 ## 1. What a Bitwarden-compatible server has to do
 
@@ -43,7 +45,7 @@ signing, TOTP/WebAuthn verification and Send access passwords.
 ## 3. AWS layout
 
 ```
-                       Route 53  vault.rarifiederr.com
+                       Route 53  vault.example.com (AMPWARDEN_VAULT_HOSTNAME)
                               |
                          CloudFront  (ACM cert, security headers, optional WAF)
      /               /api/*  /identity/*        /icons/*        /notifications/*
@@ -81,7 +83,10 @@ Web vault and API must share an origin (the web vault calls `/api` and
 `/identity` relative to itself). One CloudFront distribution per environment,
 owned by the backend stack: the web vault in S3 is the default behavior, with
 path behaviors for `/api/*`, `/identity/*`, `/icons/*` and `/notifications/*`.
-Production is `vault.rarifiederr.com`; staging is `vault-dev.rarifiederr.com`. Amplify
+Hostnames are deploy-time settings per branch (`AMPWARDEN_VAULT_HOSTNAME`, with
+`AMPWARDEN_HOSTED_ZONE` or `AMPWARDEN_CERTIFICATE_ARN`); with none set the vault
+is served on the distribution's `*.cloudfront.net` name. The reference
+deployment uses `vault.rarifiederr.com` and `vault-dev.rarifiederr.com`. Amplify
 Hosting runs the CI/CD pipeline (backend deploy per branch) and can host the
 admin console. Proxying the API through Amplify Hosting rewrites was
 considered and rejected.
@@ -143,8 +148,10 @@ uploads and expired Sends. Downloads return short-lived presigned URLs
 
 ### Email
 
-SES in us-west-2 with the existing verified `rarifiederr.com` domain identity
-and the bounce/complaint SNS setup already used for Graupel. Templates for
+SES in the deployment's region. The sender (`AMPWARDEN_MAIL_FROM`) and an
+optional configuration set for bounce and complaint events
+(`AMPWARDEN_MAIL_CONFIGURATION_SET`) are deploy-time settings; the deployer
+verifies the sender's domain in SES. With no sender, email is off. Templates for
 verification, new-device login, 2FA codes, invites, emergency access and
 password hints.
 
