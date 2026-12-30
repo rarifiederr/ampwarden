@@ -34,11 +34,18 @@ function synth(env: Record<string, string | undefined>): Template[] {
     .map((file) => JSON.parse(readFileSync(join(outdir, file), 'utf8')) as Template);
 }
 
+const count = (all: Resource[], type: string) => all.filter((r) => r.Type === type).length;
+
 const allResources = (templates: Template[]) =>
   templates.flatMap((t) => Object.values(t.Resources ?? {}));
 
 beforeAll(() => {
-  const noMail = { AMPWARDEN_MAIL_FROM: undefined, AMPWARDEN_MAIL_CONFIGURATION_SET: undefined };
+  const noMail = {
+    AMPWARDEN_MAIL_FROM: undefined,
+    AMPWARDEN_MAIL_CONFIGURATION_SET: undefined,
+    AMPWARDEN_ALERT_EMAIL: undefined,
+    AMPWARDEN_MONTHLY_BUDGET_USD: undefined,
+  };
   const templates = synth(noMail);
   resourcesById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
   resources = allResources(templates);
@@ -46,6 +53,8 @@ beforeAll(() => {
     synth({
       AMPWARDEN_MAIL_FROM: 'Ampwarden <no-reply@Mail.Example.test>',
       AMPWARDEN_MAIL_CONFIGURATION_SET: 'ampwarden-events',
+      AMPWARDEN_ALERT_EMAIL: 'ops@example.test',
+      AMPWARDEN_MONTHLY_BUDGET_USD: '20',
     }),
   );
 }, 300_000);
@@ -195,6 +204,33 @@ describe('synthesized backend', () => {
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('InvalidEmailAddressError');
+  }, 120_000);
+
+  it('defines the alarms and dashboard, notifying no one without AMPWARDEN_ALERT_EMAIL (#53)', () => {
+    expect(count(resources, 'AWS::CloudWatch::Alarm')).toBe(5);
+    expect(count(resources, 'AWS::CloudWatch::Dashboard')).toBe(1);
+    expect(count(resources, 'AWS::SNS::Topic')).toBe(1);
+    expect(count(resources, 'AWS::SNS::Subscription')).toBe(0);
+    expect(count(resources, 'AWS::Budgets::Budget')).toBe(0);
+    const filter = resources.find((r) => r.Type === 'AWS::Logs::MetricFilter');
+    expect(JSON.stringify(filter?.Properties?.LogGroupName)).toContain('identityloggroup');
+  });
+
+  it('adds the SES alarms, the alert subscription and the budget when they are set', () => {
+    expect(count(mailResources, 'AWS::CloudWatch::Alarm')).toBe(7);
+    expect(count(mailResources, 'AWS::SNS::Subscription')).toBe(1);
+    expect(count(mailResources, 'AWS::Budgets::Budget')).toBe(1);
+  });
+
+  it('fails the synth on a malformed alert address', () => {
+    const outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-'));
+    outdirs.push(outdir);
+    const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
+      encoding: 'utf8',
+      env: { ...process.env, AMPWARDEN_ALERT_EMAIL: 'ops-at-example' },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('AMPWARDEN_ALERT_EMAIL is not an email address.');
   }, 120_000);
 
   it('defines one on-demand DynamoDB table with PITR, a rotating CMK and TTL', () => {

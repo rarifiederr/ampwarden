@@ -4,6 +4,7 @@ import { TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { defineHttpApi } from './custom/http-api';
+import { defineMonitoring, monitoringSettingsFromEnv } from './custom/monitoring';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
 import { identity } from './functions/identity/resource';
@@ -37,7 +38,8 @@ for (const fn of [backend.identity, backend.api]) {
 
 // Transactional email through SES (#12). Both routers send mail: identity for registration,
 // new-device and two-step login codes, api for account, organization and emergency access mail.
-configureEmail([backend.identity, backend.api], emailSettingsFromEnv());
+const emailSettings = emailSettingsFromEnv();
+configureEmail([backend.identity, backend.api], emailSettings);
 
 const httpApi = defineHttpApi(backend.createStack('http-api'), {
   identity: backend.identity.resources.lambda,
@@ -45,5 +47,33 @@ const httpApi = defineHttpApi(backend.createStack('http-api'), {
   icons: backend.icons.resources.lambda,
 });
 
-// Written to amplify_outputs.json, so a sandbox user can point a Bitwarden client at it.
-backend.addOutput({ custom: { apiUrl: httpApi.apiEndpoint } });
+// Alarms, a dashboard and an optional budget, notifying AMPWARDEN_ALERT_EMAIL (#53).
+const monitoringSettings = monitoringSettingsFromEnv();
+const monitoring = defineMonitoring(
+  backend.createStack('monitoring'),
+  {
+    functions: {
+      identity: backend.identity.resources.lambda,
+      api: backend.api.resources.lambda,
+      icons: backend.icons.resources.lambda,
+    },
+    httpApi,
+    table,
+    email: emailSettings.from !== undefined,
+  },
+  monitoringSettings,
+);
+
+// Written to amplify_outputs.json, so a sandbox user can point a Bitwarden client at it, and
+// can see whether anyone gets this deployment's alerts.
+backend.addOutput({
+  custom: {
+    apiUrl: httpApi.apiEndpoint,
+    alerts: {
+      topicArn: monitoring.topic.topicArn,
+      notifies: monitoringSettings.alertEmail
+        ? 'AMPWARDEN_ALERT_EMAIL (confirm the SNS subscription email)'
+        : 'nobody: AMPWARDEN_ALERT_EMAIL is not set',
+    },
+  },
+});

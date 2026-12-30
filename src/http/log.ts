@@ -31,10 +31,15 @@ export type LogRecord = RequestLog | ErrorLog;
 
 export type LogWriter = (record: LogRecord) => void;
 
-/** Writes one record to stdout through the Lambda runtime's logger. */
+/**
+ * Writes one record through the Lambda runtime's logger. The record is passed as an object, not a
+ * string: with the JSON log format the runtime then nests it under `message` as JSON, which the
+ * metric filters in `amplify/custom/monitoring.ts` match on (`$.message.status`). A stringified
+ * record would arrive as one opaque string.
+ */
 export const writeLog: LogWriter = (record) => {
   // oxlint-disable-next-line no-console -- the one place the routers write logs.
-  console.info(JSON.stringify(record));
+  console.info(record);
 };
 
 /** Builds an `ErrorLog` that keeps the error's type and stack frames but not its message. */

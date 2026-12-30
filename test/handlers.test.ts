@@ -9,7 +9,13 @@ import { apiErrorBody, readJson } from '../src/http';
 import { makeEvent } from './fixtures';
 
 let info: MockInstance<typeof console.info>;
-const logged = () => info.mock.calls.map(([line]) => JSON.parse(String(line)) as object);
+// One argument, a plain object: the Lambda runtime's JSON log format nests it under `message`.
+const logged = () =>
+  info.mock.calls.map((args) => {
+    expect(args).toHaveLength(1);
+    expect(args[0]).toBeTypeOf('object');
+    return args[0] as object;
+  });
 
 beforeEach(() => {
   info = vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -31,6 +37,25 @@ describe.each([
     expect(res.headers?.['x-content-type-options']).toBe('nosniff');
     expect(res.headers?.['cache-control']).toBe('no-store');
     expect(JSON.parse(res.body)).toEqual(apiErrorBody('Resource not found.', null));
+  });
+
+  it('never logs the body, query string or other headers (#53)', async () => {
+    const secret = 'S3CRET-vault-data';
+    await handler(
+      makeEvent('POST', path, {
+        body: `password=${secret}&username=${secret}`,
+        rawQueryString: `access_token=${secret}`,
+        headers: {
+          authorization: `Bearer ${secret}`,
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: secret,
+          'bitwarden-client-name': 'cli',
+        },
+      }),
+    );
+    const output = JSON.stringify(info.mock.calls);
+    expect(output).not.toContain(secret);
+    expect(logged()).toEqual([expect.objectContaining({ type: 'request', clientName: 'cli' })]);
   });
 
   it("logs API Gateway's request id", async () => {
