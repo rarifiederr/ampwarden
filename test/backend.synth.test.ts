@@ -334,9 +334,15 @@ describe('token signing key', () => {
     expect(JSON.stringify(condition.ArnNotEquals['aws:PrincipalArn'])).toMatch(
       /^\{"Fn::GetAtt":\["identitylambdaServiceRole[0-9A-F]+","Arn"\]\}$/,
     );
-    // No statement in the key policy allows Sign to anyone directly; IAM grants do that.
-    for (const statement of statements.filter((st) => st.Effect === 'Allow')) {
-      expect(actionsOf(statement)).not.toContain('kms:Sign');
+    // Apart from CDK's account-root statement (which delegates to IAM, where the Deny still
+    // applies), no statement in the key policy allows Sign directly, by name or wildcard.
+    const allows = statements.filter((st) => st.Effect === 'Allow');
+    const root = allows.filter((st) => JSON.stringify(st.Principal).includes(':root'));
+    expect(root).toHaveLength(1);
+    for (const statement of allows.filter((st) => !root.includes(st))) {
+      for (const action of actionsOf(statement)) {
+        expect(action).not.toMatch(/^kms:(\*|Sign\*?)$/);
+      }
     }
   });
 

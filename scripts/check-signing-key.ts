@@ -3,7 +3,11 @@
 // - the key is an enabled RSA_2048 SIGN_VERIFY key that supports RSASSA_PKCS1_V1_5_SHA_256;
 // - its public key loads the way the Lambdas load it (`JwtVerifier`);
 // - its key policy carries the statement that denies kms:Sign to all but the identity role;
-// - kms:Sign as you is refused, which shows that deny at work.
+// - kms:Sign as you is refused. Run it with admin (`kms:*`) credentials: only then does the
+//   refusal show the key policy's deny, rather than a missing IAM grant.
+//
+// The output includes the identity role's ARN, which contains the account ID. Don't paste it
+// into issues or pull requests: the repository is public.
 //
 // Usage:
 //   npx tsx scripts/check-signing-key.ts <key-arn>
@@ -71,8 +75,12 @@ try {
   await client.sign(keyId, createHash('sha256').update('ampwarden-check').digest());
   report(false, 'kms:Sign as you is refused (it succeeded: the deny is not in effect)');
 } catch (error) {
-  const name = (error as { name?: string }).name;
-  report(name === 'AccessDeniedException', `kms:Sign as you is refused (${name})`);
+  const { name, message } = error as { name?: string; message?: string };
+  const explicit = /explicit deny/i.test(message ?? '');
+  report(
+    name === 'AccessDeniedException',
+    `kms:Sign as you is refused (${name}${explicit ? ', explicit deny in the key policy' : ''})`,
+  );
 }
 
 process.exit(failures === 0 ? 0 : 1);

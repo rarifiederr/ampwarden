@@ -26,7 +26,10 @@ export interface SigningOptions {
  * The key lives in the signer's stack, because its policy names the signer's role and the
  * Lambdas name the key in their environment: a separate stack would make the two depend on each
  * other. Besides the IAM grants, the key policy denies `kms:Sign` to every principal but the
- * signer's role, so no other role in the account can mint tokens even with `kms:*` in IAM.
+ * signer's role, so an over-broad IAM grant (`kms:*` on `*`) or a KMS grant can't let another
+ * role mint tokens. It doesn't stop account administrators: the account-root statement lets
+ * anyone with `kms:PutKeyPolicy` rewrite the policy, and whoever can change the identity Lambda's
+ * code or deploy the stack can sign through it. Denying `PutKeyPolicy` would lock out deploys.
  */
 export function defineSigningKey({ signer, verifiers, retain }: SigningOptions): Key {
   const signerRole = signer.resources.lambda.role;

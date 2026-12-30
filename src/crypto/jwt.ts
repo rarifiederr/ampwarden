@@ -16,6 +16,12 @@ export const KMS_KEY_SPEC = 'RSA_2048';
 const HEADER = { alg: 'RS256', typ: 'JWT' } as const;
 const ENCODED_HEADER = base64url(JSON.stringify(HEADER));
 
+/**
+ * After a failed public key fetch, requests fail for this long without calling KMS again, so an
+ * outage or throttling doesn't turn every request (even one with a garbage token) into a KMS call.
+ */
+export const PUBLIC_KEY_RETRY_AFTER_MS = 5000;
+
 /** Longest token `verify` will look at; real access tokens are well under 2 KB. */
 export const MAX_TOKEN_LENGTH = 8192;
 
@@ -103,7 +109,13 @@ function parseObject(bytes: Buffer, what: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-/** Signs JWTs with a KMS key. Only the identity Lambda's role may call `kms:Sign` on it. */
+/**
+ * Signs JWTs with a KMS key. Only the identity Lambda's role may call `kms:Sign` on it.
+ *
+ * Any other JWT type signed with this key later (invites, emergency access, email verification,
+ * as in Vaultwarden) must use its own `iss`, never carry the `api` scope, and be verified against
+ * its own `iss`, so it can never pass as an access token.
+ */
 export class JwtSigner {
   constructor(
     private readonly keyId: string,
@@ -125,15 +137,29 @@ export class JwtSigner {
  */
 export class JwtVerifier {
   private publicKey?: Promise<KeyObject>;
+  /** When the last fetch failed; for `RETRY_AFTER_MS` requests fail fast instead of calling KMS. */
+  private failedAt?: number;
+  private failure?: unknown;
 
   constructor(
     private readonly keyId: string,
     private readonly client: SigningKeyClient,
+    /** Monotonic clock in milliseconds, replaced in tests. */
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   private key(): Promise<KeyObject> {
+    if (
+      !this.publicKey &&
+      this.failedAt !== undefined &&
+      this.now() - this.failedAt < PUBLIC_KEY_RETRY_AFTER_MS
+    ) {
+      return Promise.reject(this.failure);
+    }
     this.publicKey ??= this.fetchKey().catch((error: unknown) => {
       this.publicKey = undefined;
+      this.failedAt = this.now();
+      this.failure = error;
       throw error;
     });
     return this.publicKey;
@@ -142,13 +168,13 @@ export class JwtVerifier {
   private async fetchKey(): Promise<KeyObject> {
     const info = await this.client.getPublicKey(this.keyId);
     // A key with the wrong spec would still verify something; refuse it outright.
-    if (info.keySpec !== undefined && info.keySpec !== KMS_KEY_SPEC) {
+    if (info.keySpec !== KMS_KEY_SPEC) {
       throw new Error(`Token signing key has spec ${info.keySpec}, expected ${KMS_KEY_SPEC}.`);
     }
-    if (info.keyUsage !== undefined && info.keyUsage !== 'SIGN_VERIFY') {
+    if (info.keyUsage !== 'SIGN_VERIFY') {
       throw new Error('Token signing key is not a SIGN_VERIFY key.');
     }
-    if (info.signingAlgorithms && !info.signingAlgorithms.includes(KMS_SIGNING_ALGORITHM)) {
+    if (!info.signingAlgorithms?.includes(KMS_SIGNING_ALGORITHM)) {
       throw new Error(`Token signing key does not support ${KMS_SIGNING_ALGORITHM}.`);
     }
     const key = createPublicKey({ key: Buffer.from(info.der), format: 'der', type: 'spki' });

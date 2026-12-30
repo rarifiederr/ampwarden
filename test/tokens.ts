@@ -20,10 +20,21 @@ export class FakeKms implements SigningKeyClient {
   publicKeyCalls = 0;
   /** Makes the next `getPublicKey` calls fail, to test that failures aren't cached. */
   failPublicKey = 0;
-  keySpec = 'RSA_2048';
+  keySpec: string | undefined = 'RSA_2048';
+  keyUsage: string | undefined = 'SIGN_VERIFY';
+  signingAlgorithms: string[] | undefined = ['RSASSA_PKCS1_V1_5_SHA_256', 'RSASSA_PSS_SHA_256'];
+  /** Overrides the public key returned, for tests with a non-RSA key. */
+  publicKeyDer?: Uint8Array;
 
-  constructor(readonly keyId = 'arn:aws:kms:us-west-2:111122223333:key/test') {
-    const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  /**
+   * Uses one RSA key pair shared by every instance (generating one per test is slow), unless
+   * `newKey` asks for a key of its own.
+   */
+  constructor(
+    readonly keyId = 'arn:aws:kms:us-west-2:111122223333:key/test',
+    { newKey = false } = {},
+  ) {
+    const pair = newKey ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : sharedPair();
     this.privateKey = pair.privateKey;
     this.publicKey = pair.publicKey;
   }
@@ -44,12 +55,18 @@ export class FakeKms implements SigningKeyClient {
       throw new Error('KMS unavailable');
     }
     return {
-      der: this.publicKey.export({ format: 'der', type: 'spki' }),
+      der: this.publicKeyDer ?? this.publicKey.export({ format: 'der', type: 'spki' }),
       keySpec: this.keySpec,
-      keyUsage: 'SIGN_VERIFY',
-      signingAlgorithms: ['RSASSA_PKCS1_V1_5_SHA_256', 'RSASSA_PSS_SHA_256'],
+      keyUsage: this.keyUsage,
+      signingAlgorithms: this.signingAlgorithms,
     };
   }
+}
+
+let shared: { privateKey: KeyObject; publicKey: KeyObject } | undefined;
+function sharedPair() {
+  shared ??= generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return shared;
 }
 
 /** ASN.1 DigestInfo prefix for SHA-256 (RFC 8017 section 9.2, note 1). */

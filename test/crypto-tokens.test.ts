@@ -11,6 +11,7 @@ import {
   JwtVerifier,
   kmsSigningKeyClient,
   MAX_TOKEN_LENGTH,
+  PUBLIC_KEY_RETRY_AFTER_MS,
   type AccessTokenClaims,
 } from '../src/crypto';
 import type { User } from '../src/models/user';
@@ -83,26 +84,79 @@ describe('JwtSigner and JwtVerifier', () => {
     expect(kms.publicKeyCalls).toBe(1);
   });
 
-  it('does not cache a failed public key fetch', async () => {
+  it('retries a failed public key fetch after 5 seconds, failing fast until then', async () => {
     const kms = new FakeKms();
     const token = await new JwtSigner(kms.keyId, kms).sign({ a: 1 });
-    const verifier = new JwtVerifier(kms.keyId, kms);
+    let clock = 1000;
+    const verifier = new JwtVerifier(kms.keyId, kms, () => clock);
     kms.failPublicKey = 1;
     await expect(verifier.verify(token)).rejects.toThrow('KMS unavailable');
+    clock += PUBLIC_KEY_RETRY_AFTER_MS - 1;
+    await expect(verifier.verify(token)).rejects.toThrow('KMS unavailable');
+    expect(kms.publicKeyCalls).toBe(1);
+    clock += 1;
     await expect(verifier.verify(token)).resolves.toEqual({ a: 1 });
     expect(kms.publicKeyCalls).toBe(2);
   });
 
-  it('refuses a key that is not RSA_2048', async () => {
+  it.each([
+    ['another key spec', (kms: FakeKms) => (kms.keySpec = 'ECC_NIST_P256'), 'RSA_2048'],
+    ['no key spec', (kms: FakeKms) => (kms.keySpec = undefined), 'RSA_2048'],
+    ['an encryption key', (kms: FakeKms) => (kms.keyUsage = 'ENCRYPT_DECRYPT'), 'SIGN_VERIFY'],
+    ['no key usage', (kms: FakeKms) => (kms.keyUsage = undefined), 'SIGN_VERIFY'],
+    [
+      'only PSS',
+      (kms: FakeKms) => (kms.signingAlgorithms = ['RSASSA_PSS_SHA_256']),
+      'RSASSA_PKCS1_V1_5_SHA_256',
+    ],
+    [
+      'no signing algorithms',
+      (kms: FakeKms) => (kms.signingAlgorithms = undefined),
+      'RSASSA_PKCS1_V1_5_SHA_256',
+    ],
+    [
+      'an EC public key',
+      (kms: FakeKms) =>
+        (kms.publicKeyDer = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({
+          format: 'der',
+          type: 'spki',
+        })),
+      'not an RSA key',
+    ],
+  ])('refuses %s', async (_name, change, message) => {
     const kms = new FakeKms();
-    kms.keySpec = 'ECC_NIST_P256';
     const token = await new JwtSigner(kms.keyId, kms).sign({ a: 1 });
-    await expect(new JwtVerifier(kms.keyId, kms).verify(token)).rejects.toThrow('RSA_2048');
+    change(kms);
+    await expect(new JwtVerifier(kms.keyId, kms).verify(token)).rejects.toThrow(message);
+  });
+
+  it('accepts a header without typ', async () => {
+    const kms = new FakeKms();
+    const token = signRaw(kms, { alg: 'RS256' }, { a: 1 });
+    await expect(new JwtVerifier(kms.keyId, kms).verify(token)).resolves.toEqual({ a: 1 });
+  });
+
+  it('rejects a signature segment that decodes to the same bytes but is not canonical', async () => {
+    const kms = new FakeKms();
+    const token = await new JwtSigner(kms.keyId, kms).sign({ a: 1 });
+    const [header, payload, signature] = token.split('.') as [string, string, string];
+    // 256 bytes encode to 342 characters; the last one carries 2 data bits and 4 zero bits.
+    // Setting the low bits gives a character that decodes to the same signature.
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = alphabet.indexOf(signature.at(-1)!);
+    const twin = `${signature.slice(0, -1)}${alphabet[last | 1]}`;
+    expect(Buffer.from(twin, 'base64url').equals(Buffer.from(signature, 'base64url'))).toBe(true);
+    await expect(
+      new JwtVerifier(kms.keyId, kms).verify(`${header}.${payload}.${twin}`),
+    ).rejects.toThrow(invalid('canonical'));
+    await expect(
+      new JwtVerifier(kms.keyId, kms).verify(`${header}.${payload}.${signature}AAA`),
+    ).rejects.toThrow(invalid('signature is not base64url'));
   });
 
   it('rejects a token signed by another key', async () => {
     const kms = new FakeKms();
-    const other = new FakeKms(kms.keyId);
+    const other = new FakeKms(kms.keyId, { newKey: true });
     const token = await new JwtSigner(kms.keyId, other).sign({ a: 1 });
     await expect(new JwtVerifier(kms.keyId, kms).verify(token)).rejects.toThrow(
       invalid('bad signature'),
@@ -128,7 +182,9 @@ describe('JwtSigner and JwtVerifier', () => {
   it('rejects an unsigned token (alg none, empty signature)', async () => {
     const kms = new FakeKms();
     const token = `${enc({ alg: 'none' })}.${enc({ a: 1 })}.`;
-    await expect(new JwtVerifier(kms.keyId, kms).verify(token)).rejects.toThrow(invalid());
+    await expect(new JwtVerifier(kms.keyId, kms).verify(token)).rejects.toThrow(
+      invalid('unsupported algorithm'),
+    );
   });
 
   it('rejects an HS256 token keyed with the public key', async () => {
@@ -138,7 +194,7 @@ describe('JwtSigner and JwtVerifier', () => {
     const pem = kms.publicKey.export({ format: 'pem', type: 'spki' });
     const mac = createHmac('sha256', pem).update(input).digest('base64url');
     await expect(new JwtVerifier(kms.keyId, kms).verify(`${input}.${mac}`)).rejects.toThrow(
-      invalid(),
+      invalid('unsupported algorithm'),
     );
   });
 
@@ -268,6 +324,11 @@ describe('AccessTokens', () => {
     ['sub a number', { sub: 1 }],
     ['sstamp missing', { sstamp: undefined }],
     ['device empty', { device: '' }],
+    ['sub empty', { sub: '' }],
+    ['sstamp empty', { sstamp: '' }],
+    ['nbf a string', { nbf: String(NOW_S) }],
+    ['email a number', { email: 1 }],
+    ['email_verified a string', { email_verified: 'true' }],
     ['scope without api', { scope: ['offline_access'] }],
     ['scope a string', { scope: 'api' }],
     ['exp a string', { exp: String(NOW_S + 3600) }],
@@ -321,7 +382,7 @@ describe('authenticate', () => {
 
   it('does not read the user when the signature is bad', async () => {
     const { tokens } = setup();
-    const otherKms = new FakeKms();
+    const otherKms = new FakeKms(undefined, { newKey: true });
     const otherTokens = new AccessTokens({
       keyId: otherKms.keyId,
       client: otherKms,

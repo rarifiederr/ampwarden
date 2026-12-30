@@ -123,8 +123,11 @@ considered and rejected.
   device. Code: `src/crypto/`, `src/http/auth.ts`, `amplify/custom/signing.ts`.
 - The signing key lives in the router Lambdas' stack. The identity role may call
   `kms:Sign` and `kms:GetPublicKey`, the api role only `kms:GetPublicKey`, and
-  the key policy denies `kms:Sign` to every other principal in the account.
-  `scripts/check-signing-key.ts` checks a deployed key.
+  the key policy denies `kms:Sign` to every other principal, which stops
+  over-broad IAM or KMS grants (not account administrators, who can rewrite the
+  key policy, or the deploy role). `scripts/check-signing-key.ts` checks a
+  deployed key. Clients log out on a 401, so changing the vault origin (the
+  `iss` claim) or the key signs everyone out.
 - Refresh tokens: random opaque values, stored hashed per device, rotated on
   use. Changing the password or security stamp revokes them.
 - Login protection: per-email and per-IP attempt counters with TTL in DynamoDB,

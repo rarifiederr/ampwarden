@@ -19,17 +19,19 @@ export const UNAUTHORIZED_MESSAGE = 'Unauthorized.';
 
 /**
  * The token from an `Authorization: Bearer <token>` header, or undefined. The scheme is
- * case-insensitive (RFC 9110); the token is the rest of the header.
+ * case-insensitive (RFC 9110); the token is the rest of the header. WebSocket notifications (#49) send
+ * the token as an `access_token` query parameter instead and need their own extractor.
  */
 export function bearerToken(header: string | undefined): string | undefined {
-  const match = /^Bearer +(\S+) *$/i.exec(header ?? '');
+  const match = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(header ?? '');
   return match?.[1];
 }
 
 /**
  * Rejects requests without a valid access token with a Bitwarden-shaped 401 and
- * `WWW-Authenticate: Bearer`, which makes clients refresh their token (or log out when the
- * refresh fails too). On success the user and claims are in `c.get('auth')`.
+ * `WWW-Authenticate: Bearer`. Bitwarden clients log out on a 401 from an authenticated request
+ * (they refresh only before a request, when `exp` is near), which is what makes a security
+ * stamp change sign every device out. On success the user and claims are in `c.get('auth')`.
  *
  * `authenticate` is `authenticate()` from `src/crypto/access-token.ts`, bound to the Lambda's
  * `AccessTokens` and `UserRepository`. Errors other than `InvalidTokenError` (DynamoDB or KMS

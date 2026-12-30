@@ -43,7 +43,8 @@ export interface AccessTokenClaims {
 /**
  * The `iss` claim: the vault origin with `|login`, as Vaultwarden's `JWT_LOGIN_ISSUER`. Without
  * a configured origin (a sandbox before #22) it is the constant `ampwarden|login`. Changing the
- * origin invalidates outstanding access tokens; clients then refresh them.
+ * origin invalidates every outstanding access token, which signs every client out: clients log
+ * out on a 401 rather than refreshing.
  */
 export function accessTokenIssuer(vaultOrigin: string | undefined): string {
   return `${vaultOrigin || 'ampwarden'}|login`;
