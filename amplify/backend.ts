@@ -1,5 +1,7 @@
 import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
+import { TABLE_NAME_ENV } from '../src/repositories/schema';
+import { defineData } from './custom/data';
 import { defineHttpApi } from './custom/http-api';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
@@ -19,6 +21,17 @@ const backend = defineBackend({
 // `runtime: 26` in the resource files and remove this.
 for (const fn of [backend.identity, backend.api, backend.icons]) {
   fn.resources.cfnResources.cfnFunction.runtime = Runtime.NODEJS_26_X.name;
+}
+
+// The DynamoDB table (#8). Only sandboxes are disposable: any other deployment type, or a
+// missing one, keeps its data if the stack is ever deleted.
+const { table } = defineData(backend.createStack('data'), {
+  retain: backend.stack.node.tryGetContext('amplify-backend-type') !== 'sandbox',
+});
+// Not icons: it never touches vault data.
+for (const fn of [backend.identity, backend.api]) {
+  table.grantReadWriteData(fn.resources.lambda);
+  fn.addEnvironment(TABLE_NAME_ENV, table.tableName);
 }
 
 const httpApi = defineHttpApi(backend.createStack('http-api'), {
