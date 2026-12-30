@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { webVaultDir } from './web-vault-fixtures';
 
 type Resource = { Type: string; Properties?: Record<string, unknown> };
 
@@ -12,6 +13,10 @@ const friendlyName = (fn: Resource) =>
   )?.Value;
 
 const outdirs: string[] = [];
+// A small stand-in for the web vault, so the synth never depends on build/web-vault.
+const webVault = webVaultDir();
+outdirs.push(webVault);
+const WEB_VAULT_ENV = { AMPWARDEN_WEB_VAULT_DIR: webVault };
 let resources: Resource[] = [];
 let mailResources: Resource[] = [];
 let resourcesById: Record<string, Resource> = {};
@@ -24,7 +29,7 @@ function synth(env: Record<string, string | undefined>): Template[] {
   outdirs.push(outdir);
   const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...WEB_VAULT_ENV, ...env },
   });
   if (result.status !== 0) {
     throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
@@ -191,7 +196,7 @@ describe('synthesized backend', () => {
     outdirs.push(outdir);
     const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
       encoding: 'utf8',
-      env: { ...process.env, AMPWARDEN_MAIL_FROM: 'not-an-address' },
+      env: { ...process.env, ...WEB_VAULT_ENV, AMPWARDEN_MAIL_FROM: 'not-an-address' },
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('InvalidEmailAddressError');
@@ -279,6 +284,7 @@ describe('synthesized branch backend', () => {
     branchDir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
     const result = spawnSync(process.execPath, ['scripts/synth.mjs', branchDir, 'branch'], {
       encoding: 'utf8',
+      env: { ...process.env, ...WEB_VAULT_ENV },
     });
     if (result.status !== 0) {
       throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
@@ -305,7 +311,31 @@ describe('synthesized branch backend', () => {
     expect(key?.DeletionPolicy).toBe('Retain');
   });
 
+  it('retains the web vault bucket and deploys the web vault into it', () => {
+    const buckets = branchResources.filter((r) => r.Type === 'AWS::S3::Bucket');
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0]!.DeletionPolicy).toBe('Retain');
+    const deployments = branchResources.filter((r) => r.Type === 'Custom::CDKBucketDeployment');
+    expect(deployments).toHaveLength(3);
+  });
+
+  it('fails rather than deploy a branch without a usable web vault', () => {
+    const outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
+    outdirs.push(outdir);
+    const empty = mkdtempSync(join(tmpdir(), 'ampwarden-no-web-vault-'));
+    outdirs.push(empty);
+    const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir, 'branch'], {
+      encoding: 'utf8',
+      env: { ...process.env, AMPWARDEN_WEB_VAULT_DIR: empty },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('WebVaultSourceError');
+  }, 120_000);
+
   it('lets a sandbox be torn down', () => {
+    const bucket = resources.find((r) => r.Type === 'AWS::S3::Bucket') as
+      (Resource & { DeletionPolicy?: string }) | undefined;
+    expect(bucket?.DeletionPolicy).toBe('Delete');
     const table = resources.find((r) => r.Type === 'AWS::DynamoDB::Table') as
       (Resource & { DeletionPolicy?: string }) | undefined;
     expect(table?.DeletionPolicy).toBe('Delete');

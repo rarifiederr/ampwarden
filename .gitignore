@@ -31,3 +31,6 @@ coverage/
 
 # npm cache used by Amplify Hosting builds
 .npm/
+
+# Web vault unpacked by npm run web-vault:fetch, and its download cache
+build/

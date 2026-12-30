@@ -1,0 +1,119 @@
+/*
+ * Served as /css/vaultwarden.css, which Vaultwarden's web vault build (bw_web_builds) loads from
+ * its index.html. It hides parts of the web vault that a third-party server doesn't offer.
+ *
+ * Ported from Vaultwarden's src/static/templates/scss/vaultwarden.scss.hbs (1.35.2, AGPL-3.0),
+ * rendered for web vault 2025.12 with SSO off, and with @extend written out as plain CSS.
+ * Vaultwarden renders the "dynamic" rules from its settings at request time; Ampwarden ships them
+ * statically, and the PR that implements a feature removes its rule (see docs/web-vault.md).
+ */
+
+/**** Static Vaultwarden changes ****/
+
+.vw-hide {
+  display: none !important;
+}
+
+/* The subscription page and Free Bitwarden Families */
+bit-nav-item[route='settings/subscription'],
+a[href$='/settings/sponsored-families'] {
+  display: none !important;
+}
+
+/* SSO is out of scope: the SSO email field, the SSO and passkey login buttons, the "or" text
+   between them and the "Other" button on the login page */
+.vw-email-sso,
+.vw-sso-login,
+.vw-passkey-login,
+.vw-or-text,
+.vw-other-login {
+  display: none !important;
+}
+
+/* Log in with passkey settings */
+app-user-layout app-password-settings app-webauthn-login-settings {
+  display: none !important;
+}
+
+/* Two-step login menu in organization settings */
+bit-nav-item[route='settings/two-factor'],
+a[href$='/settings/two-factor'] {
+  display: none !important;
+}
+
+/* Organization plans */
+app-organization-plans > form > bit-section:nth-child(2) {
+  display: none !important;
+}
+
+/* Collection management form */
+app-org-account form.ng-untouched:nth-child(5) {
+  display: none !important;
+}
+
+/* The Member Access report card in organization reports */
+app-org-reports-home > app-report-list > div.tw-inline-grid > div:nth-child(6) {
+  display: none !important;
+}
+
+/* The device verification form on the two-step login screen */
+app-security > app-two-factor-setup > form {
+  display: none !important;
+}
+
+/* Unsupported custom role options */
+bit-dialog div.tw-ml-4:has(bit-form-control input),
+bit-dialog
+  div.tw-col-span-4:has(input[formcontrolname*='access'], input[formcontrolname*='manage']) {
+  display: none !important;
+}
+
+/* The collapsed menu icon */
+bit-nav-logo bit-nav-item a:before {
+  content: '';
+  background-image: url('../images/icon-white.svg');
+  background-repeat: no-repeat;
+  background-position: center center;
+  height: 32px;
+  display: block;
+}
+bit-nav-logo bit-nav-item .bwi-shield {
+  display: none !important;
+}
+
+/* The device login protection button on the user settings page */
+app-user-layout app-danger-zone button:nth-child(1) {
+  display: none !important;
+}
+
+/**** Features Ampwarden doesn't have yet: each PR that adds one removes its rule ****/
+
+/* Registration (#13). /api/config also turns it off, but clients cache that for about an hour. */
+app-root a[routerlink='/signup'] {
+  display: none !important;
+}
+
+/* Two-step login by email (#27) */
+.providers-2fa-1 {
+  display: none !important;
+}
+
+/* YubiKey OTP: not planned */
+.providers-2fa-3 {
+  display: none !important;
+}
+
+/* Security keys and passkeys for two-step login (#28) */
+.providers-2fa-7 {
+  display: none !important;
+}
+
+/* Emergency access (#46) */
+bit-nav-item[route='settings/emergency-access'] {
+  display: none !important;
+}
+
+/* Send (#31) */
+bit-nav-item[route='sends'] {
+  display: none !important;
+}
