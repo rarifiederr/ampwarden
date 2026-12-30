@@ -11,13 +11,19 @@ const friendlyName = (fn: Resource) =>
     (tag) => tag.Key === 'amplify:friendly-name',
   )?.Value;
 
+const COMMIT_ID = '0123456789abcdef0123456789abcdef01234567';
+
 let outdir: string;
 let resources: Resource[] = [];
 let resourcesById: Record<string, Resource> = {};
 
 beforeAll(() => {
   outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-'));
-  const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
+    encoding: 'utf8',
+    // As Amplify Hosting sets it in a branch build.
+    env: { ...process.env, AWS_COMMIT_ID: COMMIT_ID },
+  });
   if (result.status !== 0) {
     throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
   }
@@ -110,6 +116,18 @@ describe('synthesized backend', () => {
     for (const name of ['identity', 'api', 'icons']) {
       expect(functions.some((f) => f.includes(`function${name}lambda`))).toBe(true);
     }
+  });
+
+  it("tells only the api Lambda the commit it was built from, for /api/config's gitHash", () => {
+    const functions = resources.filter((r) => r.Type === 'AWS::Lambda::Function');
+    const variables = (name: string) =>
+      (
+        functions.find((fn) => friendlyName(fn) === name)?.Properties?.Environment as
+          { Variables?: Record<string, unknown> } | undefined
+      )?.Variables ?? {};
+    expect(variables('api').GIT_HASH).toBe(COMMIT_ID);
+    expect(variables('identity').GIT_HASH).toBeUndefined();
+    expect(variables('icons').GIT_HASH).toBeUndefined();
   });
 
   it('gives every Lambda log group a finite retention', () => {

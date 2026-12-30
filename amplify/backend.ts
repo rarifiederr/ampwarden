@@ -1,5 +1,6 @@
 import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
+import { gitHashFrom } from '../src/metadata/server-config';
 import { defineHttpApi } from './custom/http-api';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
@@ -20,6 +21,11 @@ const backend = defineBackend({
 for (const fn of [backend.identity, backend.api, backend.icons]) {
   fn.resources.cfnResources.cfnFunction.runtime = Runtime.NODEJS_26_X.name;
 }
+
+// `/api/config` reports the commit a deployment was built from. Amplify Hosting sets
+// AWS_COMMIT_ID in branch builds; sandboxes have none and report null.
+const gitHash = gitHashFrom(process.env.AWS_COMMIT_ID);
+if (gitHash) backend.api.addEnvironment('GIT_HASH', gitHash);
 
 const httpApi = defineHttpApi(backend.createStack('http-api'), {
   identity: backend.identity.resources.lambda,
