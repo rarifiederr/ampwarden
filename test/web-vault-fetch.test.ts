@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import {
   buildPaths,
   ChecksumMismatchError,
+  download as httpsDownload,
   type Download,
   prepareWebVault,
   sha256,
@@ -73,7 +75,10 @@ describe('isHashedAsset and listFiles', () => {
     ['locales/en/messages.json', false],
     ['images/icon-white.svg', false],
     ['scripts/qrious.min.js', false],
-    ['images/0123456789abcdef0123/logo.svg', false],
+    ['a.0123456789abcdef0123.d/logo.svg', false],
+    ['x0123456789abcdef0123.js', false],
+    ['fonts/bwi-font.0ee50304b93ab65e19a0.woff2', true],
+    ['scripts/dropin.js.LICENSE.txt', false],
     ['short.0123abcd.js', false],
   ])('%s → %s', (path, hashed) => {
     expect(isHashedAsset(path)).toBe(hashed);
@@ -186,5 +191,86 @@ describe('prepareWebVault', () => {
     // The previous release's marker is gone, so a synth won't take the old folder for the new pin.
     expect(existsSync(paths.marker)).toBe(false);
     expect(existsSync(`${paths.dir}.partial`)).toBe(false);
+  });
+});
+
+describe('prepareWebVault edge cases', () => {
+  const release = tarball(releaseEntries());
+  const pinText = `${sha256(release)}  bw_web_v2025.12.1+build.3.tar.gz\n`;
+
+  it('clears a leftover .partial folder from a crashed run', async () => {
+    const buildDir = tempDir();
+    const paths = buildPaths(buildDir);
+    mkdirSync(`${paths.dir}.partial`, { recursive: true });
+    writeFileSync(join(`${paths.dir}.partial`, 'index.html'), 'half');
+    await expect(
+      prepareWebVault({ pinText, buildDir, download: async () => release }),
+    ).resolves.toBe('unpacked');
+    expect(readFileSync(join(paths.dir, 'index.html'), 'utf8')).toBe(WEB_VAULT_FILES['index.html']);
+  });
+
+  it('still checks a --from tarball when the folder is already current', async () => {
+    const buildDir = tempDir();
+    await prepareWebVault({ pinText, buildDir, download: async () => release });
+    const from = join(buildDir, 'other.tar.gz');
+    writeFileSync(from, tarball(releaseEntries({ 'index.html': 'other' })));
+    await expect(prepareWebVault({ pinText, buildDir, from })).rejects.toThrow(
+      ChecksumMismatchError,
+    );
+  });
+});
+
+const respond = (body: string, { status = 200, url = 'https://example.test/x' } = {}) => {
+  const response = new Response(body, { status });
+  Object.defineProperty(response, 'url', { value: url });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async () => response),
+  );
+};
+
+// Plain `node`, as the Amplify build runs it: proves it needs no tsx or esbuild.
+const run = (...args: string[]) =>
+  spawnSync(process.execPath, ['scripts/fetch-web-vault.ts', ...args], { encoding: 'utf8' });
+
+describe('download', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns the body of an HTTPS response', async () => {
+    respond('tarball');
+    await expect(httpsDownload('https://example.test/x')).resolves.toEqual(Buffer.from('tarball'));
+  });
+
+  it('refuses a redirect chain that ends on plain HTTP', async () => {
+    respond('tarball', { url: 'http://example.test/x' });
+    await expect(httpsDownload('https://example.test/x')).rejects.toThrow(/non-HTTPS/);
+  });
+
+  it('refuses an error status', async () => {
+    respond('missing', { status: 404 });
+    await expect(httpsDownload('https://example.test/x')).rejects.toThrow(/HTTP 404/);
+  });
+
+  it('refuses a body over the size cap', async () => {
+    respond('x'.repeat(11));
+    await expect(httpsDownload('https://example.test/x', 10)).rejects.toThrow(/larger than 10/);
+  });
+});
+
+describe('scripts/fetch-web-vault.ts', () => {
+  it('runs under plain node and rejects bad arguments with exit code 2', () => {
+    const result = run('--bogus');
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('usage: node scripts/fetch-web-vault.ts');
+  });
+
+  it('exits 1 on a tarball that does not match the pin, before touching build/', () => {
+    const from = join(tempDir(), 'bad.tar.gz');
+    writeFileSync(from, 'not the release');
+    const result = run('--from', from);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('ChecksumMismatchError');
   });
 });

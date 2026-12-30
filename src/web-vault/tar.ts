@@ -2,9 +2,9 @@
 // only, every entry under one top-level folder. It refuses anything else (links, devices, pax or
 // GNU extension headers, absolute paths, `..`), so a tarball can't write outside the
 // destination even if its checksum pin were wrong. It runs in the Amplify build, which has the
-// service role's credentials, so it uses only Node built-ins.
+// service role's credentials, so it uses only Node built-ins (see fetch.ts).
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 const BLOCK = 512;
@@ -105,6 +105,9 @@ export function readTar(archive: Buffer, root: string, limits: Limits = LIMITS):
     }
 
     const path = relativePath(name, root);
+    if (path === '' && type !== 'directory') {
+      throw new InvalidTarballError(`${root} is not a folder in the archive`);
+    }
     if (seen.has(path)) throw new InvalidTarballError(`duplicate entry: ${JSON.stringify(name)}`);
     seen.add(path);
     if (entries.length >= limits.entries) throw new InvalidTarballError('too many entries');
@@ -113,7 +116,7 @@ export function readTar(archive: Buffer, root: string, limits: Limits = LIMITS):
 
     const start = offset + BLOCK;
     if (start + size > archive.length) throw new InvalidTarballError(`truncated entry: ${name}`);
-    entries.push({ path, type, data: Buffer.from(archive.subarray(start, start + size)) });
+    entries.push({ path, type, data: archive.subarray(start, start + size) });
     offset = start + Math.ceil(size / BLOCK) * BLOCK;
   }
   return entries;
@@ -128,8 +131,11 @@ export function extractTarball(
 ): TarEntry[] {
   let archive: Buffer;
   try {
-    // Refuses to inflate past the limit (plus room for headers), so a gzip bomb fails fast.
-    archive = gunzipSync(tarball, { maxOutputLength: limits.unpackedBytes + 1024 * 1024 });
+    // Refuses to inflate past the limit, plus room for a header and padding block per entry and
+    // the end marker, so a gzip bomb fails fast and the two limits agree.
+    archive = gunzipSync(tarball, {
+      maxOutputLength: limits.unpackedBytes + (2 * limits.entries + 2) * BLOCK,
+    });
   } catch (error) {
     throw new InvalidTarballError(`not a readable gzip file: ${(error as Error).message}`);
   }
@@ -137,7 +143,9 @@ export function extractTarball(
   if (!entries.some((entry) => entry.type === 'file' && entry.path === 'index.html')) {
     throw new InvalidTarballError(`no ${root}/index.html in the archive`);
   }
-  mkdirSync(destination, { recursive: true });
+  // A new folder, so nothing already in it (a symlink, say) can redirect a write.
+  mkdirSync(dirname(destination), { recursive: true });
+  mkdirSync(destination);
   for (const entry of entries) {
     const target = join(destination, ...entry.path.split('/').filter(Boolean));
     if (entry.type === 'directory') {

@@ -36,11 +36,13 @@ Option A.
 - The Amplify build runs `npm run web-vault:fetch` before `ampx pipeline-deploy`. It downloads
   the tarball, refuses it unless its SHA-256 matches the pin, and unpacks it with a strict
   ustar reader written for this (regular files and folders only, nothing outside `web-vault/`).
-  Nothing from the release runs in the build; it is uploaded as static files.
+  The script runs with plain `node` and imports only Node built-ins, so neither the release nor
+  any npm package runs in this step; the release is uploaded as static files.
 - The backend deploys the unpacked files to a private S3 bucket with `BucketDeployment`:
   hashed assets with a year of `immutable` caching, everything else (`index.html`,
-  `app-id.json`, locales, images) with `no-cache`, and `index.html` last. Nothing is pruned, so
-  a browser that loaded the previous release can still fetch its chunks.
+  `app-id.json`, locales, images) with `no-cache`, and `index.html` last. Objects that are
+  neither in the release nor hashed are pruned; older hashed files stay, so a browser that
+  loaded the previous release can still fetch its chunks.
 - A branch deployment fails to synthesize without the pinned web vault. A sandbox without it
   gets an empty bucket and a warning.
 - The release is shipped unmodified, as `CONTRIBUTING.md` asks for third-party builds.
@@ -51,8 +53,8 @@ Option A.
 - The bucket uses SSE-S3: it holds only the public web vault, which CloudFront serves to anyone.
   This is the exemption #78 proposes for ADR 4.
 - `AMPWARDEN_WEB_VAULT_DIR` deploys another folder instead, for anyone who builds the web vault
-  themselves (option B). The build then skips the pin check, so it's an owner's choice, not a
-  default.
+  themselves (option B). It skips the pin check, so a branch deployment also needs
+  `AMPWARDEN_WEB_VAULT_UNPINNED=true`: an owner's deliberate choice, never a default.
 
 ## Consequences
 
@@ -60,8 +62,9 @@ Option A.
   new Bitwarden web releases reach Ampwarden only after `bw_web_builds` publishes them. The
   web vault, `/api/config`'s version and Vaultwarden's own pairing (its `DockerSettings.yaml`)
   are upgraded together.
-- The checksum pin is trust on first use: whoever opens an upgrade PR should check the
-  tarball's GPG signature (docs/web-vault.md) before the pin merges.
+- The checksum pin is trust on first use: whoever opens an upgrade PR must check the tarball's
+  GPG signature against the release key (docs/web-vault.md) before the pin merges. Committing
+  that key and checking the signature in CI (which has no AWS credentials) is a follow-up.
 - The web vault shows Vaultwarden's branding and links to Vaultwarden's issue tracker. Bugs in
   the patched web vault are reported there, as their README asks; Ampwarden bugs here.
 - The build downloads about 26 MB from GitHub on every deploy, and fails if GitHub is down.

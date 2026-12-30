@@ -92,7 +92,8 @@ there. `ampx sandbox` watches only `amplify/`, so after editing shared code in
 
 To deploy the web vault into your sandbox too, run `npm run web-vault:fetch`
 first (see `docs/web-vault.md`); without it the sandbox gets an empty web vault
-bucket and a warning.
+bucket and a warning. After pulling a change to `web-vault.sha256`, fetch again:
+a stale `build/web-vault` fails the synth.
 
 The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.

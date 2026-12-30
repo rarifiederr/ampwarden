@@ -24,7 +24,7 @@ backend:
       commands:
         # Download the web vault pinned in web-vault.sha256, check its SHA-256 and unpack it into
         # build/web-vault, which the backend deploys (docs/web-vault.md). The synth fails if it's
-        # missing. The release is static files; nothing from it runs here.
+        # missing. Plain node runs it (no tsx or esbuild), and the release is only static files.
         - npm run web-vault:fetch
         # --no: fail rather than download ampx if the local install is missing.
         - npx --no ampx pipeline-deploy --branch "$AWS_BRANCH" --app-id "$AWS_APP_ID"

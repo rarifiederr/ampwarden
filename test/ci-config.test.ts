@@ -100,7 +100,8 @@ describe('Amplify Hosting build spec', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
       scripts: Record<string, string>;
     };
-    expect(pkg.scripts['web-vault:fetch']).toBe('tsx scripts/fetch-web-vault.ts');
+    // Plain node (built-in type stripping): no tsx or esbuild runs with the service role.
+    expect(pkg.scripts['web-vault:fetch']).toBe('node scripts/fetch-web-vault.ts');
   });
 
   it('publishes a frontend artifact so the Amplify build can complete', () => {

@@ -21,6 +21,12 @@ import { PIN_FILE } from '../../src/web-vault/pin';
 /** Deploy-time setting: deploy this folder instead of the pinned release (docs/web-vault.md). */
 export const WEB_VAULT_DIR_ENV = 'AMPWARDEN_WEB_VAULT_DIR';
 
+/**
+ * Must also be `true` for a branch deployment to use AMPWARDEN_WEB_VAULT_DIR, so one stray
+ * console variable can't swap production's web vault for an unpinned folder.
+ */
+export const WEB_VAULT_UNPINNED_ENV = 'AMPWARDEN_WEB_VAULT_UNPINNED';
+
 /** Where the web vault loads Vaultwarden's extra stylesheet from (see vaultwarden.css). */
 export const VAULTWARDEN_CSS_PATH = 'css/vaultwarden.css';
 
@@ -42,6 +48,8 @@ export interface ResolveOptions {
   root: string;
   /** True for branch deployments, which must never deploy without a web vault. */
   required: boolean;
+  /** AMPWARDEN_WEB_VAULT_UNPINNED is `true`: lets a branch deployment use `overrideDir`. */
+  allowUnpinned?: boolean;
 }
 
 const FETCH_HINT = 'run `npm run web-vault:fetch` first (docs/web-vault.md)';
@@ -51,8 +59,13 @@ const FETCH_HINT = 'run `npm run web-vault:fetch` first (docs/web-vault.md)';
  * rather than deploy a branch without a web vault, or with one that doesn't match the pin.
  */
 export function resolveWebVaultSource(options: ResolveOptions): WebVaultSource | undefined {
-  const { overrideDir, root, required } = options;
+  const { overrideDir, root, required, allowUnpinned = false } = options;
   if (overrideDir) {
+    if (required && !allowUnpinned) {
+      throw new WebVaultSourceError(
+        `${WEB_VAULT_DIR_ENV} deploys an unpinned web vault; a branch deployment also needs ${WEB_VAULT_UNPINNED_ENV}=true`,
+      );
+    }
     const dir = resolve(root, overrideDir);
     if (!existsSync(join(dir, 'index.html'))) {
       throw new WebVaultSourceError(`${WEB_VAULT_DIR_ENV} has no index.html: ${dir}`);
@@ -71,6 +84,19 @@ export function resolveWebVaultSource(options: ResolveOptions): WebVaultSource |
   return undefined;
 }
 
+/** `resolveWebVaultSource` with its settings read from the environment, as backend.ts uses it. */
+export function webVaultSourceFromEnv(
+  env: NodeJS.ProcessEnv,
+  { root, retain }: { root: string; retain: boolean },
+): WebVaultSource | undefined {
+  return resolveWebVaultSource({
+    overrideDir: env[WEB_VAULT_DIR_ENV] || undefined,
+    allowUnpinned: env[WEB_VAULT_UNPINNED_ENV] === 'true',
+    root,
+    required: retain,
+  });
+}
+
 export interface WebVaultOptions {
   /** The folder to deploy, or none to create only the bucket (a sandbox without a web vault). */
   source?: WebVaultSource;
@@ -80,9 +106,20 @@ export interface WebVaultOptions {
 
 export interface WebVault {
   bucket: Bucket;
+  /** The connector pages, as CloudFront path patterns for the `connectors` headers policy. */
+  connectorPaths: string[];
 }
 
+/**
+ * Connector pages: the top-level `*connector.html` files that two-step login and SSO open in
+ * popups or frames, which get the `connectors` headers policy (no CSP, no X-Frame-Options).
+ * Listed by exact name rather than matched by a wildcard, so no other key can get that policy.
+ */
+export const connectorPaths = (files: string[]) =>
+  files.filter((file) => /^[\w-]+connector\.html$/.test(file)).map((file) => `/${file}`);
+
 /** Hashed assets never change; everything else is revalidated on every load. */
+// (Tests compare with the literal strings, so a change here is a deliberate one.)
 export const CACHE_CONTROL = {
   hashed: 'public, max-age=31536000, immutable',
   other: 'no-cache',
@@ -93,6 +130,11 @@ export const CACHE_CONTROL = {
 // refuses the rest rather than escaping them.
 const PLAIN_PATH = /^[\w@+\-./]+$/;
 
+// aws s3 sync patterns for names with a content hash (16 or more hex digits after a dot, or at
+// the start of the name), in any folder. An approximation of `isHashedAsset` in glob syntax.
+const HEX16 = '[0-9a-f]'.repeat(16);
+const ANY_HASHED_NAME = [`*.${HEX16}*`, `${HEX16}*`, `*/${HEX16}*`];
+
 /**
  * The web vault bucket and its contents. The bucket is private: CloudFront (#22) reads it with
  * origin access control. It holds only the public web vault build, so it uses SSE-S3 rather than
@@ -101,8 +143,12 @@ const PLAIN_PATH = /^[\w@+\-./]+$/;
  * The files are uploaded in three groups so each gets the right headers: hashed assets with a
  * year of caching, `.wasm` files with their content type, then everything else with `no-cache`.
  * `index.html` is in the last group, so a client never loads an `index.html` whose assets haven't
- * been uploaded yet. Nothing is pruned: a browser that loaded the previous release can still
- * fetch its lazily loaded chunks after an upgrade, and old hashed files cost next to nothing.
+ * been uploaded yet.
+ *
+ * The first group also prunes: it deletes every object that is neither in this release nor has a
+ * hashed name. So a page an older release had (a connector, say) disappears with the upgrade,
+ * while older hashed files stay, and a browser that loaded the previous release can still fetch
+ * its lazily loaded chunks.
  */
 export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions): WebVault {
   const bucket = new Bucket(stack, 'WebVaultBucket', {
@@ -118,7 +164,7 @@ export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions
     Annotations.of(stack).addWarning(
       `No web vault deployed: ${FETCH_HINT}, or set ${WEB_VAULT_DIR_ENV}.`,
     );
-    return { bucket };
+    return { bucket, connectorPaths: [] };
   }
 
   const files = listFiles(source.dir);
@@ -133,12 +179,14 @@ export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions
   if (source.pinned && !addCss) {
     throw new WebVaultSourceError(`the pinned web vault unexpectedly has ${VAULTWARDEN_CSS_PATH}`);
   }
+  const hashedFiles = files.filter((file) => isHashedAsset(file) && !file.endsWith('.wasm'));
 
   const asset = Source.asset(source.dir);
   const common = {
     destinationBucket: bucket,
     // The deployment handler logs its settings and the object keys it copies (public web vault
-    // file names, no vault data). Kept as long as the routers' logs.
+    // file names, no vault data). Kept as long as the routers' logs. Each deployment also adds
+    // its own AWS CLI layer version, though the shared handler uses one; CDK can't share them.
     logGroup: new LogGroup(stack, 'WebVaultDeploymentLogs', {
       retention: RetentionDays.ONE_MONTH,
       removalPolicy: RemovalPolicy.DESTROY,
@@ -150,10 +198,16 @@ export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions
     ephemeralStorageSize: Size.gibibytes(2),
   };
 
+  // Filters apply to uploads and deletions alike, and a later filter wins: the excludes keep this
+  // release's other files (uploaded below) and every hashed name out of both, then the includes
+  // put this release's hashed files back in for upload. Whatever is left in the bucket matches
+  // nothing, so it's a file an older release had, and the sync deletes it.
   const hashed = new BucketDeployment(stack, 'WebVaultHashed', {
     ...common,
+    prune: true,
     sources: [asset],
-    exclude: [...other, ...wasm],
+    exclude: [...other, VAULTWARDEN_CSS_PATH, ...ANY_HASHED_NAME],
+    include: hashedFiles,
     cacheControl: [CacheControl.fromString(CACHE_CONTROL.hashed)],
   });
 
@@ -166,7 +220,9 @@ export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions
         exclude: ['*'],
         include: wasm,
         cacheControl: [CacheControl.fromString(CACHE_CONTROL.hashed)],
-        // WebAssembly.instantiateStreaming refuses any other content type.
+        // WebAssembly.instantiateStreaming needs it; without it, the web vault's loader falls back
+        // to a slower path. The handler's guess (Python's mimetypes) would likely get it right
+        // too, but this doesn't depend on it.
         contentType: 'application/wasm',
       }),
     );
@@ -182,14 +238,14 @@ export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions
   });
   for (const deployment of deployments) rest.node.addDependency(deployment);
 
-  return { bucket };
+  return { bucket, connectorPaths: connectorPaths(files) };
 }
 
 // Response headers for the web vault, ported from Vaultwarden's `AppHeaders` fairing in
 // src/util.rs (1.35.2). Vaultwarden picks the variant per response; CloudFront picks it per path
 // pattern, so #22 attaches each policy to the cache behavior for its paths.
 
-const PERMISSIONS_POLICY = [
+export const PERMISSIONS_POLICY = [
   'accelerometer',
   'ambient-light-sensor',
   'autoplay',
@@ -219,9 +275,13 @@ const PERMISSIONS_POLICY = [
   .join(', ');
 
 /**
- * The web vault's Content-Security-Policy. Vaultwarden's, without Duo (Ampwarden has no Duo
- * two-step login) and without its configurable extra sources.
+ * The web vault's Content-Security-Policy: Vaultwarden's, without its configurable extra sources
+ * and without the Duo hosts in child-src and frame-src. Web vault 2025.x uses frameless Duo, a
+ * top-level redirect through duo-redirect-connector.html, which those directives don't govern, so
+ * the hosts aren't needed even if Duo two-step login (API-SURFACE, phase 2) is added.
  * - frame-ancestors: the Bitwarden browser extensions (Chrome Web Store, Edge Add-ons, Firefox).
+ *   Firefox gives every install its own extension ID, so `moz-extension://*` is the only way to
+ *   allow it (Vaultwarden does the same); it also lets any other Firefox extension frame the vault.
  * - img-src: Have I Been Pwned breach logos. Website icons come from /icons on the same origin.
  * - connect-src: the leaked password check (api.pwnedpasswords.com), the two-step login
  *   directory (api.2fa.directory) and the email alias services of the username generator.
@@ -250,17 +310,18 @@ export const IMAGE_CSP =
 export interface WebVaultHeaders {
   /** The default behavior: the web vault itself. */
   app: ResponseHeadersPolicy;
-  /** `*connector.html`: pages that two-step login and SSO open in popups or frames. */
+  /** The connector pages that two-step login and SSO open in popups or frames. */
   connectors: ResponseHeadersPolicy;
-  /** `images/*` and `favicon.ico`. */
+  /** Web vault images, and the website icons from the icons Lambda. */
   images: ResponseHeadersPolicy;
 }
 
-/** CloudFront path patterns for the `connectors` and `images` policies. */
-export const HEADER_PATH_PATTERNS = {
-  connectors: ['/*connector.html'],
-  images: ['/images/*', '/favicon.ico'],
-} as const;
+/**
+ * CloudFront path patterns for the `images` policy. `/icons/*` is the icons Lambda's behavior:
+ * like Vaultwarden, it gets the image CSP and no CORP, which the desktop app trips on. The
+ * `connectors` policy goes on each of `WebVault.connectorPaths`, never on a wildcard.
+ */
+export const IMAGE_PATH_PATTERNS = ['/images/*', '/favicon.ico', '/icons/*'] as const;
 
 type Variant = { csp?: string; frameOptions: boolean; corp: boolean };
 

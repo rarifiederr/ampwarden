@@ -42,7 +42,7 @@ describe('readTar', () => {
     ]);
     expect(posix?.path).toBe('locales/en/messages.json');
     // In GNU headers those bytes hold timestamps, never part of the name.
-    const [gnu] = readOnly([{ name: 'web-vault/a.txt', prefix: 'junk', format: 'gnu' }]);
+    const [gnu] = readOnly([{ name: 'web-vault/a.txt', prefix: '14710547123', format: 'gnu' }]);
     expect(gnu?.path).toBe('a.txt');
   });
 
@@ -105,16 +105,20 @@ describe('readTar', () => {
   });
 
   it('refuses an archive that is not ustar', () => {
-    const archive = tarArchive([{ name: 'web-vault/index.html' }]);
-    archive.write('xxxxx', 257, 'latin1');
-    expect(() => readTar(archive, 'web-vault')).toThrow(InvalidTarballError);
+    for (const magic of ['xxxxx\0\0\0', 'ustar\u0000  ', 'ustar  x']) {
+      expect(() => readOnly([{ name: 'web-vault/index.html', magic }])).toThrow(/not a ustar/);
+    }
   });
 
   it('refuses truncated archives', () => {
     const noEnd = tarArchive([{ name: 'web-vault/index.html' }], { end: false });
     expect(() => readTar(noEnd, 'web-vault')).toThrow(/truncated/);
     const cut = tarArchive([{ name: 'web-vault/big', data: Buffer.alloc(2048) }]).subarray(0, 1024);
-    expect(() => readTar(cut, 'web-vault')).toThrow(/truncated/);
+    expect(() => readTar(cut, 'web-vault')).toThrow(/truncated entry/);
+  });
+
+  it('refuses a file where the root folder should be', () => {
+    expect(() => readOnly([{ name: 'web-vault', data: 'x' }])).toThrow(/not a folder/);
   });
 
   it('refuses a directory entry with contents', () => {
@@ -130,16 +134,19 @@ describe('extractTarball', () => {
     extractTarball(tarball(releaseEntries()), 'web-vault', destination);
     for (const [path, data] of Object.entries(WEB_VAULT_FILES)) {
       expect(readFileSync(join(destination, path), 'utf8')).toBe(data);
-      expect(statSync(join(destination, path)).mode & 0o777).toBe(0o644);
+      // Never executable (the exact mode also depends on the umask).
+      expect(statSync(join(destination, path)).mode & 0o111).toBe(0);
     }
-    expect(readdirSync(destination).toSorted()).toEqual([
-      'app',
-      'app-id.json',
-      'fedcba98765432100123.module.wasm',
-      'images',
-      'index.html',
-      'locales',
-    ]);
+    expect(readdirSync(destination).toSorted()).toEqual(
+      [...new Set(Object.keys(WEB_VAULT_FILES).map((path) => path.split('/')[0]!))].toSorted(),
+    );
+  });
+
+  it('refuses a destination that already exists, so nothing in it can redirect a write', () => {
+    const destination = tempDir();
+    expect(() => extractTarball(tarball(releaseEntries()), 'web-vault', destination)).toThrow(
+      /EEXIST/,
+    );
   });
 
   it('refuses a release without index.html and writes nothing', () => {

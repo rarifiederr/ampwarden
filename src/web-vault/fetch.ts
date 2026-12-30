@@ -1,11 +1,14 @@
 // Fetches the pinned web vault release, checks it against the pin and unpacks it for the
-// backend to deploy (ADR 5, docs/web-vault.md). Runs in the Amplify build before the backend
-// deploys, so it uses only Node built-ins and runs no third-party code.
+// backend to deploy (ADR 5, docs/web-vault.md). It runs in the Amplify build, with the service
+// role's credentials, before the backend deploys. So these files import only Node built-ins and
+// each other, and the build runs them with Node's own type stripping
+// (`node scripts/fetch-web-vault.ts`), not through tsx or esbuild: no third-party code runs.
+// Keep them to erasable TypeScript syntax, with `.ts` import paths.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type WebVaultPin, parsePin } from './pin';
-import { extractTarball } from './tar';
+import { type WebVaultPin, parsePin } from './pin.ts';
+import { extractTarball } from './tar.ts';
 
 /** The folder the tarball unpacks to, and the path prefix of every entry in it. */
 export const ARCHIVE_ROOT = 'web-vault';
@@ -36,8 +39,12 @@ export const sha256 = (data: Buffer) => createHash('sha256').update(data).digest
 
 export type Download = (url: string) => Promise<Buffer>;
 
-/** Downloads over HTTPS (following redirects), refusing anything larger than the cap. */
-export const download: Download = async (url) => {
+/**
+ * Downloads `url`, following redirects, and refuses anything larger than `maxBytes`. The SHA-256
+ * pin is what makes the result trustworthy; the HTTPS check on the final URL only refuses a
+ * redirect chain that ended on plain HTTP, after the fact.
+ */
+export async function download(url: string, maxBytes = MAX_DOWNLOAD_BYTES): Promise<Buffer> {
   const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(300_000) });
   if (!response.url.startsWith('https://')) {
     throw new Error(`refusing a non-HTTPS download: ${response.url}`);
@@ -49,12 +56,11 @@ export const download: Download = async (url) => {
   let total = 0;
   for await (const chunk of response.body) {
     total += chunk.byteLength;
-    if (total > MAX_DOWNLOAD_BYTES)
-      throw new Error(`download larger than ${MAX_DOWNLOAD_BYTES} bytes`);
+    if (total > maxBytes) throw new Error(`download larger than ${maxBytes} bytes`);
     chunks.push(Buffer.from(chunk));
   }
   return Buffer.concat(chunks);
-};
+}
 
 /** True when `paths.dir` already holds the release `pinText` names. */
 export function isCurrent(paths: BuildPaths, pinText: string): boolean {
@@ -102,9 +108,9 @@ export async function prepareWebVault(options: PrepareOptions): Promise<PrepareR
   let tarball: Buffer;
   if (from) {
     tarball = verified(readFileSync(from), pin, from);
-  } else if (existsSync(cached) && sha256(readFileSync(cached)) === pin.sha256) {
+  } else if (existsSync(cached) && sha256((tarball = readFileSync(cached))) === pin.sha256) {
+    // Hashed and unpacked from the same read, so the bytes checked are the bytes used.
     log(`using the cached ${pin.fileName}`);
-    tarball = readFileSync(cached);
   } else {
     log(`downloading ${pin.url}`);
     tarball = verified(await (options.download ?? download)(pin.url), pin, pin.url);

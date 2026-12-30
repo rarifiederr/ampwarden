@@ -93,6 +93,17 @@ app-root a[routerlink='/signup'] {
   display: none !important;
 }
 
+/* Two-step login with an authenticator app (#26). Vaultwarden shows it always; Ampwarden
+   doesn't have it yet. */
+.providers-2fa-0 {
+  display: none !important;
+}
+
+/* Duo: no issue yet, though docs/API-SURFACE.md lists its endpoints for later. */
+.providers-2fa-2 {
+  display: none !important;
+}
+
 /* Two-step login by email (#27) */
 .providers-2fa-1 {
   display: none !important;

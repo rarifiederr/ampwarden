@@ -16,7 +16,8 @@ const outdirs: string[] = [];
 // A small stand-in for the web vault, so the synth never depends on build/web-vault.
 const webVault = webVaultDir();
 outdirs.push(webVault);
-const WEB_VAULT_ENV = { AMPWARDEN_WEB_VAULT_DIR: webVault };
+// Branch deployments also need AMPWARDEN_WEB_VAULT_UNPINNED to accept it.
+const WEB_VAULT_ENV = { AMPWARDEN_WEB_VAULT_DIR: webVault, AMPWARDEN_WEB_VAULT_UNPINNED: 'true' };
 let resources: Resource[] = [];
 let mailResources: Resource[] = [];
 let resourcesById: Record<string, Resource> = {};
@@ -317,25 +318,28 @@ describe('synthesized branch backend', () => {
     expect(buckets[0]!.DeletionPolicy).toBe('Retain');
     const deployments = branchResources.filter((r) => r.Type === 'Custom::CDKBucketDeployment');
     expect(deployments).toHaveLength(3);
+    // Retained buckets keep their objects too.
+    expect(branchResources.filter((r) => r.Type === 'Custom::S3AutoDeleteObjects')).toHaveLength(0);
   });
 
-  it('fails rather than deploy a branch without a usable web vault', () => {
+  it('fails rather than deploy an unpinned web vault to a branch without the second setting', () => {
     const outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
     outdirs.push(outdir);
-    const empty = mkdtempSync(join(tmpdir(), 'ampwarden-no-web-vault-'));
-    outdirs.push(empty);
     const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir, 'branch'], {
       encoding: 'utf8',
-      env: { ...process.env, AMPWARDEN_WEB_VAULT_DIR: empty },
+      env: { ...process.env, AMPWARDEN_WEB_VAULT_DIR: webVault, AMPWARDEN_WEB_VAULT_UNPINNED: '' },
     });
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('WebVaultSourceError');
+    expect(result.stderr).toContain('AMPWARDEN_WEB_VAULT_UNPINNED');
   }, 120_000);
 
   it('lets a sandbox be torn down', () => {
     const bucket = resources.find((r) => r.Type === 'AWS::S3::Bucket') as
       (Resource & { DeletionPolicy?: string }) | undefined;
     expect(bucket?.DeletionPolicy).toBe('Delete');
+    // Amplify forces Delete on every sandbox resource; what matters is that the bucket is
+    // emptied first, or deleting the sandbox fails.
+    expect(resources.filter((r) => r.Type === 'Custom::S3AutoDeleteObjects')).toHaveLength(1);
     const table = resources.find((r) => r.Type === 'AWS::DynamoDB::Table') as
       (Resource & { DeletionPolicy?: string }) | undefined;
     expect(table?.DeletionPolicy).toBe('Delete');

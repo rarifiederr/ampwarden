@@ -4,7 +4,7 @@ import { TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { defineHttpApi } from './custom/http-api';
-import { defineWebVault, resolveWebVaultSource, WEB_VAULT_DIR_ENV } from './custom/web-vault';
+import { defineWebVault, webVaultSourceFromEnv } from './custom/web-vault';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
 import { identity } from './functions/identity/resource';
@@ -49,11 +49,7 @@ const httpApi = defineHttpApi(backend.createStack('http-api'), {
 // the Amplify build runs first. Branch deployments fail without it; a sandbox that hasn't
 // fetched it gets an empty bucket. #22 serves the bucket through CloudFront.
 defineWebVault(backend.createStack('web-vault'), {
-  source: resolveWebVaultSource({
-    overrideDir: process.env[WEB_VAULT_DIR_ENV] || undefined,
-    root: process.cwd(),
-    required: retain,
-  }),
+  source: webVaultSourceFromEnv(process.env, { root: process.cwd(), retain }),
   retain,
 });
 

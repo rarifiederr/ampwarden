@@ -5,19 +5,20 @@
 //   npm run web-vault:fetch                         download (or reuse build/cache)
 //   npm run web-vault:fetch -- --from <tarball>     use a tarball you downloaded yourself
 //
-// The Amplify build runs this before `ampx pipeline-deploy`. A sandbox deploys the web vault only
-// if you have run it.
+// The Amplify build runs this before `ampx pipeline-deploy`, with plain `node` (Node's built-in
+// type stripping), so no third-party code runs with its credentials. Imports here and in
+// src/web-vault/ use `.ts` paths for that. A sandbox deploys the web vault only if you've run it.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { prepareWebVault } from '../src/web-vault/fetch';
-import { PIN_FILE } from '../src/web-vault/pin';
+import { prepareWebVault } from '../src/web-vault/fetch.ts';
+import { PIN_FILE } from '../src/web-vault/pin.ts';
 
 const args = process.argv.slice(2);
 let from: string | undefined;
 if (args.length === 2 && args[0] === '--from' && args[1]) {
   from = resolve(args[1]);
 } else if (args.length > 0) {
-  process.stderr.write('usage: npx tsx scripts/fetch-web-vault.ts [--from <tarball>]\n');
+  process.stderr.write('usage: node scripts/fetch-web-vault.ts [--from <tarball>]\n');
   process.exit(2);
 }
 

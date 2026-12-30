@@ -13,8 +13,10 @@ export interface FixtureEntry {
   format?: 'posix' | 'gnu';
   /** Corrupts the header checksum. */
   badChecksum?: boolean;
-  /** Writes the name split across the POSIX prefix field. */
+  /** Bytes for offset 345 on: the POSIX name prefix, or (in GNU headers) timestamps. */
   prefix?: string;
+  /** Overrides the 8 magic and version bytes, before the checksum is computed. */
+  magic?: string;
 }
 
 const field = (header: Buffer, offset: number, length: number, value: string) => {
@@ -35,12 +37,9 @@ export function tarEntry(entry: FixtureEntry): Buffer {
   field(header, 136, 12, octal(0, 12));
   header[156] = (entry.type ?? '0').codePointAt(0)!;
   field(header, 157, 100, entry.linkname ?? '');
-  if ((entry.format ?? 'gnu') === 'gnu') {
-    header.write('ustar  \0', 257, 8, 'latin1');
-  } else {
-    header.write('ustar\u000000', 257, 8, 'latin1');
-    if (entry.prefix) field(header, 345, 155, entry.prefix);
-  }
+  const gnu = (entry.format ?? 'gnu') === 'gnu';
+  header.write(entry.magic ?? (gnu ? 'ustar  \0' : 'ustar\u000000'), 257, 8, 'latin1');
+  if (entry.prefix) field(header, 345, 155, entry.prefix);
   header.fill(0x20, 148, 156);
   let sum = 0;
   for (const byte of header) sum += byte;
@@ -56,10 +55,14 @@ export const tarArchive = (entries: FixtureEntry[], { end = true } = {}) =>
 
 export const tarball = (entries: FixtureEntry[]) => gzipSync(tarArchive(entries));
 
-/** A small web vault release laid out like the real one. */
+/** A small web vault release laid out like the real one, with its kinds of names. */
 export const WEB_VAULT_FILES: Record<string, string> = {
   'index.html': '<!doctype html><link rel="stylesheet" href="css/vaultwarden.css"/>',
+  '.nojekyll': '',
   'app-id.json': '{}',
+  'webauthn-connector.html': '<!doctype html>',
+  'fonts/bwi-font.0ee50304b93ab65e19a0.woff2': 'font',
+  'images/logo-dark@2x.png': 'png',
   'app/main.0123456789abcdef0123.js': 'console.log(1)',
   'app/main.0123456789abcdef0123.js.map': '{}',
   'fedcba98765432100123.module.wasm': 'wasm',
