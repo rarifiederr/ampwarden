@@ -16,3 +16,9 @@ RUN set -eu; \
         > /etc/ssh/ssh_known_hosts; \
     ssh-keygen -lf /etc/ssh/ssh_known_hosts | grep -q 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU' \
         || { echo 'github.com host key does not match the published fingerprint'; exit 1; }
+
+# Java runs DynamoDB Local for the repository tests (the dynamo-db-local dev
+# dependency bundles the jar; DynamoDB Local needs Java 17 or newer).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-21-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
