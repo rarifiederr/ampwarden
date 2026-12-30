@@ -1,7 +1,10 @@
 version: 2
+# Version updates go to `dev`, so they reach staging before production. GitHub ignores
+# `target-branch` for security updates: those always target the default branch, `main`.
 updates:
   - package-ecosystem: npm
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     # Wait before proposing a new release, so a compromised version is usually
@@ -26,6 +29,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     cooldown:
