@@ -20,5 +20,11 @@
       "$amplify/*": ["./.amplify/generated/*"]
     }
   },
-  "include": ["amplify/**/*.ts", "src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "amplify/**/*.ts",
+    "scripts/**/*.ts",
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "vitest.config.ts"
+  ]
 }

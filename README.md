@@ -157,6 +157,7 @@ So:
 | `amplify/custom/http-api.ts`                   | API Gateway HTTP API with a catch-all route per router Lambda        |
 | `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
 | `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |
+| `src/email`                                    | Transactional email through SES (see `docs/email.md`)                |
 | `src/metadata`                                 | `/api/config` contents and the reported Bitwarden server version     |
 | `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
 | `test/`                                        | Vitest tests                                                         |
