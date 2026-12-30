@@ -198,44 +198,25 @@ describe('router', () => {
     expect(JSON.stringify(records)).not.toContain('secret-internal-detail');
   });
 
-  it('turns thrown non-Error values into a logged 500 with CORS headers', async () => {
-    const { app, records } = makeApp();
-    const res = await app.request('/api/throw-string', { headers: { origin: 'file://' } });
-    expect(res.status).toBe(500);
-    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
-    expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
-    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
-    expect(JSON.stringify(records)).not.toContain('secret-thrown-string');
-  });
-
-  it('names thrown non-string, non-Error values NonErrorThrown and logs no part of them', async () => {
-    const { app, records } = makeApp();
-    const res = await app.request('/api/throw-object', { headers: { origin: 'file://' } });
-    expect(res.status).toBe(500);
-    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
-    expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
-    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
-    expect(JSON.stringify(records)).not.toContain('secret-thrown-object');
-  });
-
-  it('keeps every line of a thrown multi-line string out of the logs', async () => {
-    const { app, records } = makeApp();
-    const res = await app.request('/api/throw-multiline');
-    expect(res.status).toBe(500);
-    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
-    expect(JSON.stringify(records)).not.toContain('secret-line');
-    expect(JSON.stringify(records)).not.toContain('secret-frame');
-  });
-
-  it('handles a non-Error thrown from middleware the same way', async () => {
-    const { app, records } = makeApp();
-    const res = await app.request('/api/middleware-throw', { headers: { origin: 'file://' } });
-    expect(res.status).toBe(500);
-    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
-    expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
-    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
-    expect(JSON.stringify(records)).not.toContain('secret-from-middleware');
-  });
+  it.each([
+    ['a string', '/api/throw-string', ['secret-thrown-string']],
+    ['an object', '/api/throw-object', ['secret-thrown-object']],
+    ['a multi-line string', '/api/throw-multiline', ['secret-line', 'secret-frame']],
+    ['a string from middleware', '/api/middleware-throw', ['secret-from-middleware']],
+  ])(
+    'turns %s thrown as a non-Error into a logged 500 with CORS headers',
+    async (_, path, secrets) => {
+      const { app, records } = makeApp();
+      const res = await app.request(path, { headers: { origin: 'file://' } });
+      expect(res.status).toBe(500);
+      expect(res.headers.get('access-control-allow-origin')).toBe('file://');
+      expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
+      expect(records.find((r) => r.type === 'error')).toMatchObject({
+        errorName: 'NonErrorThrown',
+      });
+      for (const secret of secrets) expect(JSON.stringify(records)).not.toContain(secret);
+    },
+  );
 
   it('keeps the name of a real Error that has a non-Error cause', async () => {
     const { app, records } = makeApp();
