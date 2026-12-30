@@ -68,6 +68,27 @@ const sesStatements = (all: Resource[]) =>
     )
     .filter((statement) => JSON.stringify(statement.Action).includes('ses:'));
 
+/** The symmetric table key, as opposed to the asymmetric signing key. */
+const isTableKey = (r: Resource) =>
+  r.Type === 'AWS::KMS::Key' && r.Properties?.KeySpec === undefined;
+const isSigningKey = (r: Resource) =>
+  r.Type === 'AWS::KMS::Key' && r.Properties?.KeyUsage === 'SIGN_VERIFY';
+
+type KmsStatement = {
+  Sid?: string;
+  Effect: string;
+  Action: string | string[];
+  Principal?: unknown;
+  Resource?: unknown;
+  Condition?: unknown;
+};
+const statementsOf = (r: Resource) =>
+  (
+    (r.Properties?.PolicyDocument ?? r.Properties?.KeyPolicy) as
+      { Statement?: KmsStatement[] } | undefined
+  )?.Statement ?? [];
+const actionsOf = (statement: KmsStatement) => [statement.Action].flat();
+
 const routerEnv = (all: Resource[], name: string) =>
   (
     all.find((r) => r.Type === 'AWS::Lambda::Function' && friendlyName(r) === name)?.Properties
@@ -222,7 +243,7 @@ describe('synthesized backend', () => {
       expect(index.Projection).toEqual({ ProjectionType: 'ALL' });
     }
 
-    const keys = resources.filter((r) => r.Type === 'AWS::KMS::Key');
+    const keys = resources.filter(isTableKey);
     expect(keys).toHaveLength(1);
     expect(keys[0]!.Properties?.EnableKeyRotation).toBe(true);
   });
@@ -239,11 +260,11 @@ describe('synthesized backend', () => {
     type Statement = { Action: string | string[]; Resource: unknown };
     const policies = resources.filter((r) => r.Type === 'AWS::IAM::Policy');
     const actions = (statement: Statement) => [statement.Action].flat();
-    const statementsOf = (policy: Resource) =>
+    const tableStatementsOf = (policy: Resource) =>
       (policy.Properties?.PolicyDocument as { Statement?: Statement[] } | undefined)?.Statement ??
       [];
     const usesTable = (policy: Resource) =>
-      statementsOf(policy).some((st) => actions(st).some((a) => a.startsWith('dynamodb:')));
+      tableStatementsOf(policy).some((st) => actions(st).some((a) => a.startsWith('dynamodb:')));
 
     const tablePolicies = policies.filter(usesTable);
     const roles = tablePolicies.map((policy) => JSON.stringify(policy.Properties?.Roles));
@@ -252,7 +273,7 @@ describe('synthesized backend', () => {
     expect(tablePolicies).toHaveLength(2);
 
     for (const policy of tablePolicies) {
-      const statements = statementsOf(policy);
+      const statements = tableStatementsOf(policy);
       for (const statement of statements.filter((st) =>
         actions(st).some((a) => a.startsWith('dynamodb:')),
       )) {
@@ -267,6 +288,65 @@ describe('synthesized backend', () => {
       expect(actions(kms!)).toEqual(expect.arrayContaining(['kms:GenerateDataKey*']));
       expect(JSON.stringify(kms!.Resource)).toMatch(/dataTableKey[0-9A-F]+Arn/);
     }
+  });
+});
+
+const signingKey = () => {
+  const keys = resources.filter(isSigningKey);
+  expect(keys).toHaveLength(1);
+  return keys[0]!;
+};
+/** IAM policy statements that mention the signing key, keyed by the role they attach to. */
+const signingGrants = () => {
+  const grants: Record<string, string[]> = {};
+  for (const policy of resources.filter((r) => r.Type === 'AWS::IAM::Policy')) {
+    const roles = JSON.stringify(policy.Properties?.Roles);
+    const role = /(identity|api|icons)lambda/.exec(roles)?.[1] ?? roles;
+    for (const statement of statementsOf(policy)) {
+      if (!JSON.stringify(statement.Resource).includes('TokenSigningKey')) continue;
+      expect(statement.Effect).toBe('Allow');
+      (grants[role] ??= []).push(...actionsOf(statement));
+    }
+  }
+  return grants;
+};
+
+describe('token signing key', () => {
+  it('is an RSA_2048 SIGN_VERIFY key (RS256)', () => {
+    expect(signingKey().Properties).toMatchObject({ KeySpec: 'RSA_2048', KeyUsage: 'SIGN_VERIFY' });
+    // Asymmetric keys can't rotate automatically; CloudFormation rejects the property.
+    expect(signingKey().Properties?.EnableKeyRotation).toBeUndefined();
+  });
+
+  it('lets identity sign, api only read the public key, and icons nothing', () => {
+    const grants = signingGrants();
+    expect(grants.identity?.toSorted()).toEqual(['kms:GetPublicKey', 'kms:Sign']);
+    expect(grants.api).toEqual(['kms:GetPublicKey']);
+    expect(Object.keys(grants).toSorted()).toEqual(['api', 'identity']);
+  });
+
+  it('denies kms:Sign in the key policy to every principal but the identity role', () => {
+    const statements = statementsOf(signingKey());
+    const deny = statements.find((st) => st.Sid === 'DenySignExceptTokenIssuer');
+    expect(deny).toMatchObject({ Effect: 'Deny', Action: 'kms:Sign', Principal: { AWS: '*' } });
+    const condition = deny?.Condition as { ArnNotEquals: Record<string, unknown> };
+    expect(Object.keys(condition)).toEqual(['ArnNotEquals']);
+    expect(JSON.stringify(condition.ArnNotEquals['aws:PrincipalArn'])).toMatch(
+      /^\{"Fn::GetAtt":\["identitylambdaServiceRole[0-9A-F]+","Arn"\]\}$/,
+    );
+    // No statement in the key policy allows Sign to anyone directly; IAM grants do that.
+    for (const statement of statements.filter((st) => st.Effect === 'Allow')) {
+      expect(actionsOf(statement)).not.toContain('kms:Sign');
+    }
+  });
+
+  it('tells both routers the key, and icons nothing', () => {
+    for (const name of ['identity', 'api']) {
+      expect(JSON.stringify(routerEnv(resources, name).TOKEN_SIGNING_KEY_ID)).toMatch(
+        /TokenSigningKey[0-9A-F]+/,
+      );
+    }
+    expect(routerEnv(resources, 'icons')).not.toHaveProperty('TOKEN_SIGNING_KEY_ID');
   });
 });
 
@@ -299,7 +379,7 @@ describe('synthesized branch backend', () => {
 
   it('retains the table and its key and turns on deletion protection', () => {
     const table = branchResources.find((r) => r.Type === 'AWS::DynamoDB::Table');
-    const key = branchResources.find((r) => r.Type === 'AWS::KMS::Key');
+    const key = branchResources.find(isTableKey);
     expect(table?.DeletionPolicy).toBe('Retain');
     expect(table?.Properties?.DeletionProtectionEnabled).toBe(true);
     expect(key?.DeletionPolicy).toBe('Retain');
@@ -311,8 +391,16 @@ describe('synthesized branch backend', () => {
     expect(table?.DeletionPolicy).toBe('Delete');
     expect(table?.Properties?.DeletionProtectionEnabled).toBe(false);
     // CDK keeps keys by default; a sandbox's would linger and cost money.
-    const key = resources.find((r) => r.Type === 'AWS::KMS::Key') as
-      (Resource & { DeletionPolicy?: string }) | undefined;
+    const key = resources.find(isTableKey) as (Resource & { DeletionPolicy?: string }) | undefined;
     expect(key?.DeletionPolicy).toBe('Delete');
+    const tokenKey = resources.find(isSigningKey) as
+      (Resource & { DeletionPolicy?: string }) | undefined;
+    expect(tokenKey?.DeletionPolicy).toBe('Delete');
+    expect(tokenKey?.Properties?.PendingWindowInDays).toBe(7);
+  });
+
+  it('retains the token signing key', () => {
+    const key = branchResources.find(isSigningKey);
+    expect(key?.DeletionPolicy).toBe('Retain');
   });
 });
