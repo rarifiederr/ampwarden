@@ -11,6 +11,7 @@ import {
   type LogRecord,
   type RouterOptions,
 } from '../src/http';
+import { isWrappedNonError } from '../src/http/app';
 
 function makeApp(options: Partial<RouterOptions> = {}) {
   const records: LogRecord[] = [];
@@ -38,6 +39,13 @@ function makeApp(options: Partial<RouterOptions> = {}) {
   app.get('/throw-string', () => {
     // oxlint-disable-next-line no-throw-literal -- the case under test.
     throw 'secret-thrown-string';
+  });
+  app.get('/throw-object', () => {
+    // oxlint-disable-next-line no-throw-literal -- the case under test.
+    throw { secret: 'secret-thrown-object' };
+  });
+  app.get('/error-with-cause', () => {
+    throw new Error('internal failure', { cause: 'secret-cause' });
   });
   app.get('/redirect', () => Response.redirect('https://vault.example.test/next', 302));
   app.get('/teapot', (c) => c.json({ data: 'z'.repeat(3000) }, 418));
@@ -191,6 +199,24 @@ describe('router', () => {
     expect(JSON.stringify(records)).not.toContain('secret-thrown-string');
   });
 
+  it('names thrown non-string, non-Error values NonErrorThrown and logs no part of them', async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/api/throw-object', { headers: { origin: 'file://' } });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
+    expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
+    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
+    expect(JSON.stringify(records)).not.toContain('secret-thrown-object');
+  });
+
+  it('keeps the name of a real Error that has a non-Error cause', async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/api/error-with-cause');
+    expect(res.status).toBe(500);
+    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'Error' });
+    expect(JSON.stringify(records)).not.toContain('secret-cause');
+  });
+
   it('answers unexpected errors with a generic 500 and logs no message', async () => {
     const { app, records } = makeApp();
     const res = await app.request('/api/crash');
@@ -336,5 +362,24 @@ describe('acceptsGzip', () => {
     [undefined, false],
   ])('%s → %s', (header, expected) => {
     expect(acceptsGzip(header)).toBe(expected);
+  });
+});
+
+describe('isWrappedNonError', () => {
+  it("recognizes Hono's wrapper for thrown strings and other values", () => {
+    expect(isWrappedNonError(new Error('thrown', { cause: 'thrown' }))).toBe(true);
+    expect(isWrappedNonError(new Error(undefined, { cause: { a: 1 } }))).toBe(true);
+    expect(isWrappedNonError(new Error(undefined, { cause: undefined }))).toBe(true);
+    expect(isWrappedNonError(new Error(undefined, { cause: 42 }))).toBe(true);
+    expect(isWrappedNonError(new Error('', { cause: { a: 1 } }))).toBe(true);
+  });
+
+  it('rejects errors that Hono did not wrap', () => {
+    expect(isWrappedNonError(new Error('plain'))).toBe(false);
+    expect(isWrappedNonError(new Error())).toBe(false);
+    expect(isWrappedNonError(new Error('other message', { cause: 'thrown' }))).toBe(false);
+    expect(isWrappedNonError(new Error('x', { cause: { a: 1 } }))).toBe(false);
+    expect(isWrappedNonError(new Error(undefined, { cause: new Error('inner') }))).toBe(false);
+    expect(isWrappedNonError(new TypeError('thrown', { cause: 'thrown' }))).toBe(false);
   });
 });
