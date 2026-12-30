@@ -151,7 +151,8 @@ vault. A sandbox needs only the first. The folder may not contain symlinks. If i
 ## If a bad release was deployed
 
 Pruning removes a bad release's unhashed files when the next release deploys, but not its hashed
-ones. To clear the bucket completely: revert the pin, empty the bucket (`aws s3 rm
+ones. The bucket is versioned, and keeps replaced and deleted versions for 14 days, so you can
+see what was served and when. To clear the bucket completely: revert the pin, empty the bucket (`aws s3 rm
 s3://<bucket> --recursive`, by someone with access to the account), redeploy the branch, and
 invalidate the CloudFront distribution (`/*`).
 

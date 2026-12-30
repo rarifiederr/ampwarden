@@ -156,6 +156,17 @@ export function defineWebVault(stack: Stack, { source, retain }: WebVaultOptions
     encryption: BucketEncryption.S3_MANAGED,
     enforceSSL: true,
     objectOwnership: ObjectOwnership.BUCKET_OWNER_ENFORCED,
+    // Versioned, so after a bad release it's clear what was served and what changed. Every deploy
+    // re-uploads every file (about 100 MB), so older versions expire after two weeks.
+    versioned: true,
+    lifecycleRules: [
+      {
+        id: 'ExpireOldVersions',
+        noncurrentVersionExpiration: Duration.days(14),
+        expiredObjectDeleteMarker: true,
+        abortIncompleteMultipartUploadAfter: Duration.days(1),
+      },
+    ],
     removalPolicy: retain ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
     autoDeleteObjects: !retain,
   });
