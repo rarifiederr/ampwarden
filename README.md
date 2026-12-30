@@ -148,8 +148,11 @@ Hosting environment variable per branch, or the shell for a sandbox). Unset mean
 The token signing key costs the same under both choices and is billed separately: about $1 a
 month, plus its own request price.
 
-What doesn't change: vault items are end-to-end encrypted by the Bitwarden clients either way. The
-setting adds or removes the second layer, the encryption at rest under your own keys.
+What doesn't change: vault item contents are end-to-end encrypted by the Bitwarden clients
+either way, and everything is encrypted at rest under both settings. What the setting decides is
+whose key protects the rest: account and organization metadata (email addresses, names, KDF
+settings, organization names, device details, two-step login secrets) isn't end-to-end
+encrypted, so for it the at-rest key is the only layer.
 
 Choose before the first deploy. Switching later means migrating: the table changes encryption
 keys, and S3 objects and backups have to be re-encrypted.

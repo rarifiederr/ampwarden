@@ -39,8 +39,11 @@ the whole deployment. The token signing key (#9) is customer managed under both 
 The token signing key costs the same under both choices and is billed separately: about $1 a
 month, plus its own request price.
 
-What doesn't change: vault items are end-to-end encrypted by the Bitwarden clients either way. The
-setting adds or removes the second layer, the encryption at rest under your own keys.
+What doesn't change: vault item contents are end-to-end encrypted by the Bitwarden clients
+either way, and everything is encrypted at rest under both settings. What the setting decides is
+whose key protects the rest: account and organization metadata (email addresses, names, KDF
+settings, organization names, device details, two-step login secrets) isn't end-to-end
+encrypted, so for it the at-rest key is the only layer.
 
 Choose before the first deploy. Switching later means migrating: the table changes encryption
 keys, and S3 objects and backups have to be re-encrypted.
@@ -52,10 +55,14 @@ Key layout (decided 2026-12-29): two symmetric keys plus the signing key.
   It encrypts the table, Lambda environment variables, S3 attachments and Send files (SSE-KMS
   with S3 Bucket Keys, and a bucket policy refusing any other key), SecureString parameters, TOTP
   secret envelopes, EventBridge Scheduler payloads and the AWS Backup vault. Its key policy denies
-  cryptographic use that doesn't arrive through one of the intended services (`kms:ViaService`).
+  cryptographic use that doesn't arrive through one of the intended services (`kms:ViaService`),
+  and grants that aren't for an AWS resource (`kms:GrantIsForAWSResource`). Narrowing it further
+  by encryption context (this table's name, these functions' ARNs) is deferred: CloudFormation
+  generates those names, and naming the table in its own key's policy is a circular dependency.
 - **Logs key:** CloudWatch Logs only. Log groups are created explicitly, named per deployment,
-  with a retention period; the key policy admits the Logs service only for those log groups (by
-  encryption context) and denies any other use.
+  with a retention period; the key policy admits the Logs service only for exactly those log
+  groups (by encryption context) and denies any other use, which guards against accidental
+  grants (anyone who may change the key policy can still remove it).
 - **Signing key:** asymmetric, separate by necessity.
 
 Both symmetric keys rotate yearly. Branch deployments retain keys when the stack is deleted;
@@ -67,7 +74,8 @@ Exemptions (the keys of `ENCRYPTION_EXEMPTIONS` in `amplify/custom/encryption.ts
   in #21, the icon cache in #33) keep SSE-S3. A customer managed key adds nothing to data anyone
   can download.
 - `amplify-deployment`: Amplify's deploy-time custom resource Lambdas (the branch linker), whose
-  environment holds only a function ARN. Amplify creates them; Ampwarden doesn't configure them.
+  environment holds only a function ARN, and their run-time `/aws/lambda/...` log groups. Amplify
+  creates them; Ampwarden doesn't configure them. Recognized by exact logical id, never by tag.
 
 A synth guard (`test/encryption-guard.ts`) enforces this for both settings. Details, the guard's
 coverage and the migration outline are in [docs/encryption.md](../encryption.md).
@@ -76,9 +84,15 @@ coverage and the migration outline are in [docs/encryption.md](../encryption.md)
 
 - One new key a month (the logs key): about $1 to $3. The data key already existed.
 - Every new kind of stored data must name its key, or CI fails.
-- A feature that calls KMS directly with the data key (TOTP envelopes, #26) must add a narrow
-  key-policy exception for its role; one that brings a new service to the key adds it to
-  `DATA_KEY_SERVICES`.
+- A feature that calls KMS directly with the data key (TOTP envelopes, #26) must add a condition
+  to the data key's Deny, keyed on a principal tag on its role rather than the role's ARN (which
+  would make the data stack depend on the function stack); one that brings a new service to the
+  key adds it to `DATA_KEY_SERVICES`.
+- A new resource type fails the guard until it has an encryption rule or is listed as stateless.
+- If the data key is disabled, every route fails, including `/api/config`, with API Gateway's bare
+  500 (Lambda can't decrypt the environments). See docs/encryption.md for what clients see.
+- Reading the router logs needs `kms:Decrypt` on the logs key through Logs, which read-only roles
+  don't have.
 - Existing log groups were renamed to `/ampwarden/<stack>/<function>` when this landed, so
   CloudFormation replaced them and their earlier logs were deleted.
 - Amplify Gen 2 `secret()` appears to offer no choice of key (to be confirmed in #50). If so,

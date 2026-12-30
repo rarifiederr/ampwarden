@@ -29,7 +29,12 @@ const canonical = block(readFileSync('docs/encryption.md', 'utf8'));
 describe('AMPWARDEN_ENCRYPTION_KEYS documentation', () => {
   it('explains cost, what the default adds, what stays the same, and when to choose', () => {
     expect(canonical).toBeDefined();
+    const text = canonical!.replaceAll(/\s+/g, ' ');
     for (const phrase of [
+      "AWS sets the key policy; you can't restrict, disable or delete the key",
+      'Not possible',
+      "What doesn't change",
+      "account and organization metadata (email addresses, names, KDF settings, organization names, device details, two-step login secrets) isn't end-to-end encrypted",
       'about $2 to $6 a month',
       'about $1 to $3 a month each',
       '$0.03 per 10,000 requests after 20,000 free a month',
@@ -38,11 +43,11 @@ describe('AMPWARDEN_ENCRYPTION_KEYS documentation', () => {
       'CloudTrail records every use of the key',
       'Disabling the key, or scheduling its deletion',
       'rotation',
-      'end-to-end encrypted by the Bitwarden clients either way',
+      'vault item contents are end-to-end encrypted by the Bitwarden clients either way',
       'The token signing key costs the same under both choices',
       'Choose before the first deploy',
     ]) {
-      expect(canonical).toContain(phrase);
+      expect(text).toContain(phrase);
     }
   });
 

@@ -6,7 +6,7 @@ import {
   defineKeys,
   encryptFunctions,
   encryptionKeysFromEnv,
-  logGroupPrefix,
+  logGroupName,
   rootStackName,
 } from './custom/encryption';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
@@ -38,17 +38,14 @@ const dataStack = backend.createStack('data');
 
 // Encryption at rest (#78, ADR 4): the data key and the logs key, or AWS managed keys if the
 // deployment sets AMPWARDEN_ENCRYPTION_KEYS=aws-managed.
-const logPrefix = logGroupPrefix(rootStackName(backend.stack));
+const routers = { identity: backend.identity, api: backend.api, icons: backend.icons };
+const stackName = rootStackName(backend.stack);
 const keys = defineKeys(dataStack, {
   setting: encryptionKeysFromEnv(),
   retain,
-  logGroupPrefix: logPrefix,
+  logGroupNames: Object.keys(routers).map((name) => logGroupName(stackName, name)),
 });
-encryptFunctions(
-  { identity: backend.identity, api: backend.api, icons: backend.icons },
-  keys,
-  logPrefix,
-);
+encryptFunctions(routers, keys, stackName);
 
 const { table } = defineData(dataStack, { retain, keys });
 // Not icons: it never touches vault data.

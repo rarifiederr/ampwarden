@@ -3,7 +3,12 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { encryptionViolations } from './encryption-guard';
+import { LOG_WRITER_ACTIONS } from '../amplify/custom/encryption';
+import {
+  encryptionViolations,
+  templatesOf,
+  type Template as GuardTemplate,
+} from './encryption-guard';
 
 type Resource = { Type: string; Properties?: Record<string, unknown> };
 
@@ -17,11 +22,15 @@ let resources: Resource[] = [];
 let mailResources: Resource[] = [];
 let resourcesById: Record<string, Resource> = {};
 let awsManagedById: Record<string, Resource> = {};
+let guardTemplates: GuardTemplate[] = [];
+let awsManagedGuardTemplates: GuardTemplate[] = [];
 
 type Template = { Resources?: Record<string, Resource> };
 
-/** Synthesizes the backend with the given extra environment and returns its templates. */
-function synth(env: Record<string, string | undefined>): Template[] {
+/** Synthesizes the backend with the given extra environment and returns its named templates. */
+function synthNamed(
+  env: Record<string, string | undefined>,
+): { name: string; template: Template }[] {
   const outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-'));
   outdirs.push(outdir);
   const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
@@ -33,21 +42,28 @@ function synth(env: Record<string, string | undefined>): Template[] {
   }
   return readdirSync(outdir)
     .filter((file) => file.endsWith('.template.json'))
-    .map((file) => JSON.parse(readFileSync(join(outdir, file), 'utf8')) as Template);
+    .map((file) => ({
+      name: file,
+      template: JSON.parse(readFileSync(join(outdir, file), 'utf8')) as Template,
+    }));
 }
+
+const synth = (env: Record<string, string | undefined>): Template[] =>
+  synthNamed(env).map((named) => named.template);
 
 const allResources = (templates: Template[]) =>
   templates.flatMap((t) => Object.values(t.Resources ?? {}));
 
 beforeAll(() => {
   const noMail = { AMPWARDEN_MAIL_FROM: undefined, AMPWARDEN_MAIL_CONFIGURATION_SET: undefined };
-  const templates = synth(noMail);
+  const named = synthNamed(noMail);
+  guardTemplates = templatesOf(named);
+  const templates = named.map((n) => n.template);
   resourcesById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
   resources = allResources(templates);
-  awsManagedById = Object.assign(
-    {},
-    ...synth({ ...noMail, AMPWARDEN_ENCRYPTION_KEYS: 'aws-managed' }).map((t) => t.Resources ?? {}),
-  );
+  const awsManaged = synthNamed({ ...noMail, AMPWARDEN_ENCRYPTION_KEYS: 'aws-managed' });
+  awsManagedGuardTemplates = templatesOf(awsManaged);
+  awsManagedById = Object.assign({}, ...awsManaged.map((n) => n.template.Resources ?? {}));
   mailResources = allResources(
     synth({
       AMPWARDEN_MAIL_FROM: 'Ampwarden <no-reply@Mail.Example.test>',
@@ -272,7 +288,10 @@ describe('synthesized backend', () => {
         expect(actions(statement)).not.toContain('dynamodb:*');
       }
       // The table's customer managed key, without which reads and writes fail.
-      const kms = statements.find((st) => actions(st).includes('kms:Decrypt'));
+      // (The role's other KMS statement is for its log group, on the logs key.)
+      const kms = statements.find(
+        (st) => actions(st).includes('kms:Decrypt') && /TableKey/.test(JSON.stringify(st.Resource)),
+      );
       expect(actions(kms!)).toEqual(expect.arrayContaining(['kms:GenerateDataKey*']));
       expect(JSON.stringify(kms!.Resource)).toMatch(/dataTableKey[0-9A-F]+Arn/);
     }
@@ -306,11 +325,11 @@ const lambdas = () =>
 
 describe('encryption at rest (ADR 4)', () => {
   it('passes the guard with the default setting', () => {
-    expect(encryptionViolations(resourcesById, 'customer-managed')).toEqual([]);
+    expect(encryptionViolations(guardTemplates, 'customer-managed')).toEqual([]);
   });
 
   it('passes the guard with aws-managed: no symmetric keys, everything still encrypted', () => {
-    expect(encryptionViolations(awsManagedById, 'aws-managed')).toEqual([]);
+    expect(encryptionViolations(awsManagedGuardTemplates, 'aws-managed')).toEqual([]);
     expect(Object.values(awsManagedById).filter((r) => r.Type === 'AWS::KMS::Key')).toEqual([]);
     const table = Object.values(awsManagedById).find((r) => r.Type === 'AWS::DynamoDB::Table');
     expect(table?.Properties?.SSESpecification).toEqual({ SSEEnabled: true });
@@ -321,6 +340,8 @@ describe('encryption at rest (ADR 4)', () => {
   });
 
   it('keeps the table key from #8 as the data key, so CloudFormation does not replace it', () => {
+    // Pinned on purpose: a new logical id would make CloudFormation replace the key, and the
+    // table's encryption with it.
     expect(resourcesById.TableKeyF581D96F?.Type).toBe('AWS::KMS::Key');
     const table = Object.values(resourcesById).find((r) => r.Type === 'AWS::DynamoDB::Table');
     expect(table?.Properties?.SSESpecification).toMatchObject({
@@ -328,43 +349,76 @@ describe('encryption at rest (ADR 4)', () => {
     });
   });
 
-  it('lets callers use the data key only through DynamoDB and Lambda', () => {
-    const deny = keyStatements(keyNamed('TableKey')).find((st) => st.Effect === 'Deny');
-    expect(deny).toMatchObject({
+  it('lets callers use the data key only through DynamoDB and Lambda, and only AWS resources get grants', () => {
+    const statements = keyStatements(keyNamed('TableKey'));
+    // Exactly: the account root (key administration) and two Denies.
+    expect(statements.map((st) => st.Sid ?? st.Effect)).toEqual([
+      'Allow',
+      'DenyUseOutsideIntendedServices',
+      'DenyGrantsExceptForAwsResources',
+    ]);
+    expect(JSON.stringify(statements[0]!.Principal)).toContain(':root');
+    expect(statements[1]).toMatchObject({
+      Effect: 'Deny',
       Principal: { AWS: '*' },
       Action: ['kms:Encrypt', 'kms:Decrypt', 'kms:ReEncrypt*', 'kms:GenerateDataKey*'],
-      Condition: { Bool: { 'aws:PrincipalIsAWSService': 'false' } },
+      Condition: { BoolIfExists: { 'aws:PrincipalIsAWSService': 'false' } },
     });
-    const services = JSON.stringify(deny!.Condition!.StringNotEquals!['kms:ViaService']);
+    const services = JSON.stringify(statements[1]!.Condition!.StringNotEquals!['kms:ViaService']);
     expect(services).toContain('"dynamodb."');
     expect(services).toContain('"lambda."');
     expect((services.match(/amazonaws\.com/g) ?? []).length).toBe(2);
+    expect(statements[2]).toMatchObject({
+      Effect: 'Deny',
+      Principal: { AWS: '*' },
+      Action: 'kms:CreateGrant',
+      Condition: { Bool: { 'kms:GrantIsForAWSResource': 'false' } },
+    });
   });
 
-  it("lets only CloudWatch Logs, for this deployment's log groups, use the logs key", () => {
-    const statements = keyStatements(keyNamed('LogsKey'));
-    const allow = statements.find((st) => st.Sid === 'AllowCloudWatchLogs');
-    const deny = statements.find((st) => st.Effect === 'Deny');
-    const groups = JSON.stringify(
-      allow?.Condition?.ArnLike?.['kms:EncryptionContext:aws:logs:arn'],
+  it("names the data key only in the identity and api roles' table grants", () => {
+    const users = Object.values(resourcesById).filter(
+      (r) =>
+        r.Type === 'AWS::IAM::Policy' && /TableKey[0-9A-F]{8}/.test(JSON.stringify(r.Properties)),
     );
-    expect(JSON.stringify(allow?.Principal)).toContain('"logs."');
-    expect(groups).toContain(':log-group:/ampwarden/amplify-ampwarden-local-sandbox-');
-    expect(groups).toMatch(/\/\*"\]\]\}$/);
-    expect(
-      JSON.stringify(deny?.Condition?.ArnNotLike?.['kms:EncryptionContext:aws:logs:arn']),
-    ).toBe(groups);
-    // Only the account root (key administration) and Logs are allowed anything.
-    expect(statements.filter((st) => st.Effect === 'Allow')).toHaveLength(2);
+    const roles = users.map((p) => JSON.stringify(p.Properties?.Roles));
+    expect(roles).toHaveLength(2);
+    expect(roles.some((r) => r.includes('identitylambda'))).toBe(true);
+    expect(roles.some((r) => r.includes('apilambda'))).toBe(true);
+  });
+
+  it("lets only CloudWatch Logs, for exactly this deployment's log groups, use the logs key", () => {
+    const statements = keyStatements(keyNamed('LogsKey'));
+    expect(statements.map((st) => st.Sid ?? st.Effect)).toEqual([
+      'Allow',
+      'AllowCloudWatchLogs',
+      'DenyUseOutsideLogGroups',
+      'DenyGrantsExceptForAwsResources',
+    ]);
+    const allow = statements[1]!;
+    const deny = statements[2]!;
+    const groups = allow.Condition?.ArnEquals?.['kms:EncryptionContext:aws:logs:arn'] as unknown[];
+    expect(JSON.stringify(allow.Principal)).toContain('"logs."');
+    expect(groups).toHaveLength(3);
+    for (const [i, name] of ['identity', 'api', 'icons'].entries()) {
+      expect(JSON.stringify(groups[i])).toMatch(
+        new RegExp(
+          `:log-group:/ampwarden/amplify-ampwarden-local-sandbox-[0-9a-f]+/${name}"\\]\\]\\}$`,
+        ),
+      );
+    }
+    expect(deny.Condition?.ArnNotEquals?.['kms:EncryptionContext:aws:logs:arn']).toEqual(groups);
   });
 
   it('names every router log group under the deployment prefix and encrypts it', () => {
     const groups = Object.values(resourcesById).filter((r) => r.Type === 'AWS::Logs::LogGroup');
-    expect(groups.map((g) => g.Properties?.LogGroupName).toSorted()).toEqual(
-      ['api', 'icons', 'identity'].map(
-        (n) => `/ampwarden/amplify-ampwarden-local-sandbox-c6cec62206/${n}`,
-      ),
-    );
+    const names = groups.map((g) => String(g.Properties?.LogGroupName)).toSorted();
+    expect(names).toHaveLength(3);
+    const stack = /^\/ampwarden\/(amplify-ampwarden-local-sandbox-[0-9a-f]+)\//.exec(
+      names[0]!,
+    )?.[1];
+    expect(names).toEqual(['api', 'icons', 'identity'].map((n) => `/ampwarden/${stack}/${n}`));
+    expect(lambdas()).toHaveLength(3);
     for (const fn of lambdas()) {
       expect(JSON.stringify(fn.Properties?.KmsKeyArn)).toMatch(/dataTableKey[0-9A-F]{8}Arn/);
     }
@@ -380,8 +434,14 @@ describe('encryption at rest (ADR 4)', () => {
     );
     expect(writers).toHaveLength(3);
     for (const st of writers) {
-      expect(st.Action).toEqual(['kms:Encrypt', 'kms:GenerateDataKey*', 'kms:DescribeKey']);
+      expect(st.Action).toEqual(LOG_WRITER_ACTIONS);
       expect(JSON.stringify(st.Condition?.StringEquals?.['kms:ViaService'])).toContain('"logs."');
+      // Each role only for its own log group.
+      expect(
+        JSON.stringify(st.Condition?.ArnEquals?.['kms:EncryptionContext:aws:logs:arn']),
+      ).toMatch(
+        /:log-group:\/ampwarden\/amplify-ampwarden-local-sandbox-[0-9a-f]+\/(identity|api|icons)"\]\]\}$/,
+      );
     }
   });
 
@@ -402,6 +462,7 @@ describe('synthesized branch backend', () => {
   let branchDir: string;
   let branchResources: (Resource & { DeletionPolicy?: string })[] = [];
   let branchById: Record<string, Resource> = {};
+  let branchGuardTemplates: GuardTemplate[] = [];
 
   beforeAll(() => {
     branchDir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
@@ -411,14 +472,16 @@ describe('synthesized branch backend', () => {
     if (result.status !== 0) {
       throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
     }
-    const templates = readdirSync(branchDir)
+    const named = readdirSync(branchDir)
       .filter((file) => file.endsWith('.template.json'))
-      .map(
-        (file) =>
-          JSON.parse(readFileSync(join(branchDir, file), 'utf8')) as {
-            Resources?: Record<string, Resource & { DeletionPolicy?: string }>;
-          },
-      );
+      .map((file) => ({
+        name: file,
+        template: JSON.parse(readFileSync(join(branchDir, file), 'utf8')) as {
+          Resources?: Record<string, Resource & { DeletionPolicy?: string }>;
+        },
+      }));
+    branchGuardTemplates = templatesOf(named);
+    const templates = named.map((n) => n.template);
     branchById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
     branchResources = templates.flatMap((t) => Object.values(t.Resources ?? {}));
   }, 180_000);
@@ -439,7 +502,7 @@ describe('synthesized branch backend', () => {
   });
 
   it("passes the encryption guard, exempting only Amplify's branch linker", () => {
-    expect(encryptionViolations(branchById, 'customer-managed')).toEqual([]);
+    expect(encryptionViolations(branchGuardTemplates, 'customer-managed')).toEqual([]);
     const unencrypted = Object.entries(branchById).filter(
       ([, r]) =>
         r.Type === 'AWS::Lambda::Function' &&
