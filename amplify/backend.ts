@@ -1,10 +1,10 @@
 import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
-import { TABLE_NAME_ENV } from '../src/repositories/schema';
+import { GLOBAL_INDEXES, TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { defineHttpApi } from './custom/http-api';
-import { defineMonitoring, monitoringSettingsFromEnv } from './custom/monitoring';
+import { alertRecipients, defineMonitoring, monitoringSettingsFromEnv } from './custom/monitoring';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
 import { identity } from './functions/identity/resource';
@@ -59,6 +59,7 @@ const monitoring = defineMonitoring(
     },
     httpApi,
     table,
+    tableIndexes: GLOBAL_INDEXES.map((index) => index.name),
     email: emailSettings.from !== undefined,
   },
   monitoringSettings,
@@ -71,9 +72,7 @@ backend.addOutput({
     apiUrl: httpApi.apiEndpoint,
     alerts: {
       topicArn: monitoring.topic.topicArn,
-      notifies: monitoringSettings.alertEmail
-        ? 'AMPWARDEN_ALERT_EMAIL (confirm the SNS subscription email)'
-        : 'nobody: AMPWARDEN_ALERT_EMAIL is not set',
+      notifies: alertRecipients(monitoringSettings),
     },
   },
 });

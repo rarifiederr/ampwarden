@@ -10,7 +10,13 @@
     "vitest/expect-expect": [
       "error",
       {
-        "assertFunctionNames": ["expect", "template.*", "Annotations.fromStack.*"]
+        "assertFunctionNames": [
+          "expect",
+          "template.has*",
+          "template.resourceCountIs",
+          "template.allResources*",
+          "Annotations.fromStack.has*"
+        ]
       }
     ]
   },

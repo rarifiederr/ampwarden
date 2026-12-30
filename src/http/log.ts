@@ -1,5 +1,10 @@
 /**
- * Structured request logs. One JSON object per line, which CloudWatch Logs Insights indexes.
+ * Structured request logs. The Lambdas use Lambda's JSON log format, which writes each record as
+ * one JSON line with the record under `message`; CloudWatch Logs Insights and the metric filters
+ * in `amplify/custom/monitoring.ts` read its fields.
+ *
+ * Every field is a string, number or null, never an object: the runtime's JSON serializer expands
+ * an `Error` value into its message and stack, which can quote request data.
  *
  * Only metadata is logged. Never add request or response bodies, query strings, headers other
  * than the client identification ones, or error messages that may quote a body: they can contain
@@ -16,7 +21,31 @@ export interface RequestLog {
   deviceType: string | null;
   clientName: string | null;
   clientVersion: string | null;
+  /** Why the token endpoint rejected a login, when it did. Absent on every other request. */
+  loginFailure?: LoginFailure;
 }
+
+/**
+ * Reasons the token endpoint rejects a login, which the failed-login alarm counts. A handler
+ * sets one with `c.set('loginFailure', …)`. A two-step or new-device challenge is a normal step
+ * of a login, answered with a 400 like these, and must not set one.
+ */
+export const LOGIN_FAILURES = [
+  /** Wrong master password hash, or an unknown or disabled account. */
+  'password',
+  /** Wrong or expired two-step code. */
+  'second_factor',
+  /** Unknown, expired or revoked refresh token. */
+  'refresh',
+  /** Wrong API key (`client_credentials`). */
+  'client_credentials',
+  /** Login with device: unknown, denied or expired request. */
+  'auth_request',
+  /** Refused by the attempt counters, before checking the credentials. */
+  'throttled',
+] as const;
+
+export type LoginFailure = (typeof LOGIN_FAILURES)[number];
 
 export interface ErrorLog {
   type: 'error';

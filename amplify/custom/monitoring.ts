@@ -19,6 +19,7 @@ import type { IKey } from 'aws-cdk-lib/aws-kms';
 import { Function as LambdaFunction, type IFunction } from 'aws-cdk-lib/aws-lambda';
 import { FilterPattern, MetricFilter } from 'aws-cdk-lib/aws-logs';
 import { Topic } from 'aws-cdk-lib/aws-sns';
+import { LOGIN_FAILURES } from '../../src/http/log';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 
 /**
@@ -58,17 +59,28 @@ export function monitoringSettingsFromEnv(
   };
 }
 
+/** Who gets this deployment's alerts, as written to `amplify_outputs.json`. Never the address. */
+export function alertRecipients(settings: MonitoringSettings): string {
+  return settings.alertEmail
+    ? 'AMPWARDEN_ALERT_EMAIL (confirm the SNS subscription email)'
+    : 'nobody: AMPWARDEN_ALERT_EMAIL is not set';
+}
+
 export interface MonitoredResources {
   /** The router Lambdas, by name. `identity` also feeds the failed-login metric. */
   functions: { identity: IFunction } & Record<string, IFunction>;
   httpApi: HttpApi;
   table: ITable;
+  /** The table's global secondary indexes, whose throttles DynamoDB reports separately. */
+  tableIndexes: readonly string[];
   /** Whether SES sending is configured, which adds the bounce and complaint rate alarms. */
   email: boolean;
   /**
-   * A customer managed key for the alert topic. CloudWatch and Budgets can't publish to a topic
-   * encrypted with the AWS managed `aws/sns` key, so without one the topic uses SNS's default
-   * (no SSE). Alerts carry alarm names and metric values, never vault data.
+   * A customer managed key for the alert topic, created in this stack (an imported key's policy
+   * can't be changed). CloudWatch and Budgets can't publish to a topic encrypted with the AWS
+   * managed `aws/sns` key, so without one the topic uses SNS's default (no SSE). Alerts carry
+   * alarm names and metric values, never vault data. Use a key of its own, never the data key:
+   * this grants CloudWatch and Budgets decrypt rights on it.
    */
   topicKey?: IKey;
 }
@@ -84,16 +96,23 @@ export const THRESHOLDS = {
   lambdaThrottles: 1,
   /** DynamoDB read and write throttle events in 5 minutes. On-demand tables rarely throttle. */
   dynamoThrottles: 1,
-  /** Rejected password and refresh grants (400 from /identity/connect/token) in 5 minutes. */
+  /** Logins the token endpoint rejected (`loginFailure` logged) in 5 minutes: a burst. */
   failedLogins: 20,
+  /** The same in an hour: a slow guesser staying under the 5-minute threshold. */
+  failedLoginsHourly: 100,
   /** SES reviews an account at a 5% bounce rate and 0.1% complaint rate; alert at those. */
   sesBounceRate: 0.05,
   sesComplaintRate: 0.001,
 } as const;
 
-/** CloudWatch Logs filter for the router's request record of a rejected login. */
-export const FAILED_LOGIN_PATTERN =
-  '{ $.message.type = "request" && $.message.path = "/identity/connect/token" && $.message.status = 400 }';
+/**
+ * CloudWatch Logs filter for the router's request record of a rejected login: one that carries a
+ * `loginFailure` reason. The token endpoint also answers 400 to the normal two-step and
+ * new-device challenges, so the status alone would count successful logins.
+ */
+export const FAILED_LOGIN_PATTERN = `{ $.message.type = "request" && (${LOGIN_FAILURES.map(
+  (reason) => `$.message.loginFailure = "${reason}"`,
+).join(' || ')}) }`;
 
 /**
  * The log group a function writes to. Amplify types its Lambdas as `IFunction`, but creates
@@ -105,6 +124,13 @@ function logGroupOf(fn: IFunction) {
   }
   return fn.logGroup;
 }
+
+/** This account's alarms in this region, for confused-deputy conditions. */
+const alarmArns = (stack: Stack) =>
+  `arn:${stack.partition}:cloudwatch:${stack.region}:${stack.account}:alarm:*`;
+
+/** This account's budgets. */
+const budgetArns = (stack: Stack) => `arn:${stack.partition}:budgets::${stack.account}:budget/*`;
 
 /** An account-wide SES reputation metric, a fraction from 0 to 1. */
 const sesMetric = (metricName: string) =>
@@ -129,6 +155,7 @@ export function defineMonitoring(
 ): Monitoring {
   const topic = new Topic(stack, 'AlertTopic', {
     displayName: 'Ampwarden alerts',
+    enforceSSL: true,
     ...(resources.topicKey ? { masterKey: resources.topicKey } : {}),
   });
   if (settings.alertEmail) {
@@ -139,6 +166,20 @@ export function defineMonitoring(
       'AMPWARDEN_ALERT_EMAIL is not set: alarms and budget alerts will notify no one.',
     );
   }
+  // A topic policy replaces SNS's default access policy, so CloudWatch needs its own statement.
+  topic.addToResourcePolicy(
+    new PolicyStatement({
+      sid: 'AllowCloudWatchAlarms',
+      effect: Effect.ALLOW,
+      principals: [new ServicePrincipal('cloudwatch.amazonaws.com')],
+      actions: ['sns:Publish'],
+      resources: [topic.topicArn],
+      conditions: {
+        StringEquals: { 'aws:SourceAccount': stack.account },
+        ArnLike: { 'aws:SourceArn': alarmArns(stack) },
+      },
+    }),
+  );
   const notify = new SnsAction(topic);
 
   const fiveMinutes = Duration.minutes(5);
@@ -200,18 +241,27 @@ export function defineMonitoring(
     THRESHOLDS.lambdaThrottles,
   );
 
-  const tableMetric = (metricName: string) =>
+  const tableMetric = (metricName: string, index?: string) =>
     new Metric({
       namespace: 'AWS/DynamoDB',
       metricName,
-      dimensionsMap: { TableName: resources.table.tableName },
+      dimensionsMap: {
+        TableName: resources.table.tableName,
+        ...(index ? { GlobalSecondaryIndexName: index } : {}),
+      },
       period: fiveMinutes,
       statistic: 'Sum',
     });
+  // The TableName-only metrics leave out the indexes, which DynamoDB reports per index.
+  const throttleMetrics: Record<string, Metric> = {};
+  for (const [i, index] of [undefined, ...resources.tableIndexes].entries()) {
+    throttleMetrics[`r${i}`] = tableMetric('ReadThrottleEvents', index);
+    throttleMetrics[`w${i}`] = tableMetric('WriteThrottleEvents', index);
+  }
   const dynamoThrottles = new MathExpression({
     label: 'DynamoDB throttle events',
-    expression: 'r + w',
-    usingMetrics: { r: tableMetric('ReadThrottleEvents'), w: tableMetric('WriteThrottleEvents') },
+    expression: Object.keys(throttleMetrics).join(' + '),
+    usingMetrics: throttleMetrics,
     period: fiveMinutes,
   });
   alarm(
@@ -237,6 +287,12 @@ export function defineMonitoring(
     `${THRESHOLDS.failedLogins} or more logins were rejected in 5 minutes.`,
     failedLogins,
     THRESHOLDS.failedLogins,
+  );
+  alarm(
+    'FailedLoginsHourlyAlarm',
+    `${THRESHOLDS.failedLoginsHourly} or more logins were rejected in an hour.`,
+    failedLoginFilter.metric({ period: Duration.hours(1), statistic: 'Sum' }),
+    THRESHOLDS.failedLoginsHourly,
   );
 
   // Account-wide SES reputation metrics, only worth watching once this deployment sends mail.
@@ -334,7 +390,7 @@ export function defineMonitoring(
         resources: [topic.topicArn],
         conditions: {
           StringEquals: { 'aws:SourceAccount': stack.account },
-          ArnLike: { 'aws:SourceArn': `arn:${stack.partition}:budgets::${stack.account}:*` },
+          ArnLike: { 'aws:SourceArn': budgetArns(stack) },
         },
       }),
     );
@@ -357,21 +413,37 @@ export function defineMonitoring(
       },
       notificationsWithSubscribers: [notification('ACTUAL'), notification('FORECASTED')],
     });
+    // Create the budget once it may publish to the topic. The policy is the topic's own `Policy`
+    // child, which addToResourcePolicy created above.
+    const policy = topic.node.tryFindChild('Policy');
+    if (!policy) {
+      throw new Error('The alert topic has no topic policy.');
+    }
+    budget.node.addDependency(policy);
   }
 
   if (resources.topicKey) {
     // CloudWatch and Budgets need the topic's key to publish to it.
-    for (const service of ['cloudwatch.amazonaws.com', 'budgets.amazonaws.com']) {
-      resources.topicKey.addToResourcePolicy(
+    for (const [service, sourceArns] of [
+      ['cloudwatch.amazonaws.com', alarmArns(stack)],
+      ['budgets.amazonaws.com', budgetArns(stack)],
+    ] as const) {
+      const { statementAdded } = resources.topicKey.addToResourcePolicy(
         new PolicyStatement({
           sid: `AllowPublishFrom${service.split('.')[0]}`,
           effect: Effect.ALLOW,
           principals: [new ServicePrincipal(service)],
           actions: ['kms:Decrypt', 'kms:GenerateDataKey*'],
           resources: ['*'],
-          conditions: { StringEquals: { 'aws:SourceAccount': stack.account } },
+          conditions: {
+            StringEquals: { 'aws:SourceAccount': stack.account },
+            ArnLike: { 'aws:SourceArn': sourceArns },
+          },
         }),
       );
+      if (!statementAdded) {
+        throw new Error("The alert topic's key must be created in this app, not imported.");
+      }
     }
   }
 
