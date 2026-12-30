@@ -2,6 +2,7 @@ import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
 import { TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
+import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { defineHttpApi } from './custom/http-api';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
@@ -33,6 +34,10 @@ for (const fn of [backend.identity, backend.api]) {
   table.grantReadWriteData(fn.resources.lambda);
   fn.addEnvironment(TABLE_NAME_ENV, table.tableName);
 }
+
+// Transactional email through SES (#12). Both routers send mail: identity for registration,
+// new-device and two-step login codes, api for account, organization and emergency access mail.
+configureEmail([backend.identity, backend.api], emailSettingsFromEnv());
 
 const httpApi = defineHttpApi(backend.createStack('http-api'), {
   identity: backend.identity.resources.lambda,
