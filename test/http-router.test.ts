@@ -44,6 +44,15 @@ function makeApp(options: Partial<RouterOptions> = {}) {
     // oxlint-disable-next-line no-throw-literal -- the case under test.
     throw { secret: 'secret-thrown-object' };
   });
+  app.get('/throw-multiline', () => {
+    // oxlint-disable-next-line no-throw-literal -- the case under test.
+    throw 'secret-line\n    at secret-frame (evil.js:1:1)';
+  });
+  app.use('/middleware-throw', () => {
+    // oxlint-disable-next-line no-throw-literal -- the case under test.
+    throw 'secret-from-middleware';
+  });
+  app.get('/middleware-throw', (c) => c.json({ ok: true }));
   app.get('/error-with-cause', () => {
     throw new Error('internal failure', { cause: 'secret-cause' });
   });
@@ -207,6 +216,25 @@ describe('router', () => {
     expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
     expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
     expect(JSON.stringify(records)).not.toContain('secret-thrown-object');
+  });
+
+  it('keeps every line of a thrown multi-line string out of the logs', async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/api/throw-multiline');
+    expect(res.status).toBe(500);
+    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
+    expect(JSON.stringify(records)).not.toContain('secret-line');
+    expect(JSON.stringify(records)).not.toContain('secret-frame');
+  });
+
+  it('handles a non-Error thrown from middleware the same way', async () => {
+    const { app, records } = makeApp();
+    const res = await app.request('/api/middleware-throw', { headers: { origin: 'file://' } });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('access-control-allow-origin')).toBe('file://');
+    expect(await res.json()).toEqual(apiErrorBody('An unexpected error occurred.'));
+    expect(records.find((r) => r.type === 'error')).toMatchObject({ errorName: 'NonErrorThrown' });
+    expect(JSON.stringify(records)).not.toContain('secret-from-middleware');
   });
 
   it('keeps the name of a real Error that has a non-Error cause', async () => {
