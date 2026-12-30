@@ -19,7 +19,7 @@ Run `npm run check` before every push. It covers lint, types, formatting and tes
 
 - Branch from `dev` and open the PR against `dev`. Once staging has deployed successfully, promote it with a PR from `dev` to `main`.
 - The "Main branch protection" ruleset covers both branches: PRs only, a passing `check`, resolved review threads, no force-pushes, no deletion, and nobody on the bypass list. Don't weaken it. Amplify builds every push whether or not CI passed, so the ruleset is what makes CI a deploy gate.
-- Dependabot PRs target `main`, so merging one deploys straight to production.
+- Dependabot version updates target `dev`. Its security updates always target `main`, so merging one deploys straight to production; merge `main` back into `dev` afterwards.
 - A green `check` doesn't prove that `amplify.yml` works. Only a real Amplify build does, so confirm the staging deployment after changing it.
 
 ## AWS

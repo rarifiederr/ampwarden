@@ -93,6 +93,13 @@ there. `ampx sandbox` watches only `amplify/`, so after editing shared code in
 The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.
 
+`amplify_outputs.json` has the HTTP API's URL under `custom.apiUrl`; check a
+deployment with `curl "$(jq -r .custom.apiUrl amplify_outputs.json)/api/alive"`.
+Until the CloudFront distribution lands (#22), that URL is the server URL to give
+a Bitwarden client. The routers allow CORS from the official browser extensions
+and from the `VAULT_ORIGIN` environment variable, which #22 sets to the vault
+hostname.
+
 ### CI and branch deployments
 
 - **GitHub Actions** (`.github/workflows/ci.yml`) runs `npm ci`, `npm run check`
@@ -102,8 +109,9 @@ The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
   Lambdas import at runtime belong (see `CONTRIBUTING.md`); build tooling stays
   in `devDependencies`.
 - **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped updates for
-  npm packages and GitHub Actions, and waits at least a week after a release
-  before proposing it.
+  npm packages and GitHub Actions against `dev`, and waits at least a week after
+  a release before proposing it. Security updates always target `main`, the
+  default branch.
 - **Amplify Hosting** builds connected branches with `amplify.yml`, which runs
   `ampx pipeline-deploy` for the branch: `main` is production and `dev` is
   staging. Per ADR 3 these will serve `vault.rarifiederr.com` and
@@ -137,15 +145,18 @@ So:
 
 ### Layout
 
-| Path                                                       | Contents                                                             |
-| ---------------------------------------------------------- | -------------------------------------------------------------------- |
-| `amplify/backend.ts`                                       | Backend definition (`defineBackend`)                                 |
-| `amplify/functions/identity`                               | Router Lambda for `/identity/*`                                      |
-| `amplify/functions/api`                                    | Router Lambda for `/api/*`                                           |
-| `amplify/custom/`                                          | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
-| `amplify/custom/data.ts`                                   | The DynamoDB table and its KMS key                                   |
-| `src/http`, `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
-| `test/`                                                    | Vitest tests                                                         |
+| Path                                           | Contents                                                             |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| `amplify/backend.ts`                           | Backend definition (`defineBackend`)                                 |
+| `amplify/functions/identity`                   | Router Lambda for `/identity/*`                                      |
+| `amplify/functions/api`                        | Router Lambda for `/api/*`                                           |
+| `amplify/functions/icons`                      | Router Lambda for `/icons/*`                                         |
+| `amplify/custom/data.ts`                       | The DynamoDB table and its KMS key                                   |
+| `amplify/custom/http-api.ts`                   | API Gateway HTTP API with a catch-all route per router Lambda        |
+| `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
+| `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |
+| `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
+| `test/`                                        | Vitest tests                                                         |
 
 ## Prior art
 
