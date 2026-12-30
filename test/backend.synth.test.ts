@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { encryptionViolations } from './encryption-guard';
 
 type Resource = { Type: string; Properties?: Record<string, unknown> };
 
@@ -15,6 +16,7 @@ const outdirs: string[] = [];
 let resources: Resource[] = [];
 let mailResources: Resource[] = [];
 let resourcesById: Record<string, Resource> = {};
+let awsManagedById: Record<string, Resource> = {};
 
 type Template = { Resources?: Record<string, Resource> };
 
@@ -42,6 +44,10 @@ beforeAll(() => {
   const templates = synth(noMail);
   resourcesById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
   resources = allResources(templates);
+  awsManagedById = Object.assign(
+    {},
+    ...synth({ ...noMail, AMPWARDEN_ENCRYPTION_KEYS: 'aws-managed' }).map((t) => t.Resources ?? {}),
+  );
   mailResources = allResources(
     synth({
       AMPWARDEN_MAIL_FROM: 'Ampwarden <no-reply@Mail.Example.test>',
@@ -222,9 +228,12 @@ describe('synthesized backend', () => {
       expect(index.Projection).toEqual({ ProjectionType: 'ALL' });
     }
 
+    // The data key (still the table key from #8) and the logs key (#78).
     const keys = resources.filter((r) => r.Type === 'AWS::KMS::Key');
-    expect(keys).toHaveLength(1);
-    expect(keys[0]!.Properties?.EnableKeyRotation).toBe(true);
+    expect(keys).toHaveLength(2);
+    for (const key of keys) {
+      expect(key.Properties?.EnableKeyRotation).toBe(true);
+    }
   });
 
   it('lets only the router Lambdas use the table, and tells them its name', () => {
@@ -270,10 +279,129 @@ describe('synthesized backend', () => {
   });
 });
 
+type KeyStatement = {
+  Sid?: string;
+  Effect: string;
+  Action: string | string[];
+  Principal?: unknown;
+  Condition?: Record<string, Record<string, unknown>>;
+};
+const keyNamed = (name: string) => {
+  const entry = Object.entries(resourcesById).find(
+    ([id, r]) => r.Type === 'AWS::KMS::Key' && id.startsWith(name),
+  );
+  if (!entry) {
+    throw new Error(`no key named ${name}`);
+  }
+  return entry[1];
+};
+const keyStatements = (key: Resource) =>
+  (key.Properties!.KeyPolicy as { Statement: KeyStatement[] }).Statement;
+const lambdas = () =>
+  Object.values(resourcesById).filter(
+    (r) =>
+      r.Type === 'AWS::Lambda::Function' &&
+      ['identity', 'api', 'icons'].includes(friendlyName(r) ?? ''),
+  );
+
+describe('encryption at rest (ADR 4)', () => {
+  it('passes the guard with the default setting', () => {
+    expect(encryptionViolations(resourcesById, 'customer-managed')).toEqual([]);
+  });
+
+  it('passes the guard with aws-managed: no symmetric keys, everything still encrypted', () => {
+    expect(encryptionViolations(awsManagedById, 'aws-managed')).toEqual([]);
+    expect(Object.values(awsManagedById).filter((r) => r.Type === 'AWS::KMS::Key')).toEqual([]);
+    const table = Object.values(awsManagedById).find((r) => r.Type === 'AWS::DynamoDB::Table');
+    expect(table?.Properties?.SSESpecification).toEqual({ SSEEnabled: true });
+    for (const r of Object.values(awsManagedById)) {
+      expect(r.Properties?.KmsKeyArn).toBeUndefined();
+      expect(r.Properties?.KmsKeyId).toBeUndefined();
+    }
+  });
+
+  it('keeps the table key from #8 as the data key, so CloudFormation does not replace it', () => {
+    expect(resourcesById.TableKeyF581D96F?.Type).toBe('AWS::KMS::Key');
+    const table = Object.values(resourcesById).find((r) => r.Type === 'AWS::DynamoDB::Table');
+    expect(table?.Properties?.SSESpecification).toMatchObject({
+      KMSMasterKeyId: { 'Fn::GetAtt': ['TableKeyF581D96F', 'Arn'] },
+    });
+  });
+
+  it('lets callers use the data key only through DynamoDB and Lambda', () => {
+    const deny = keyStatements(keyNamed('TableKey')).find((st) => st.Effect === 'Deny');
+    expect(deny).toMatchObject({
+      Principal: { AWS: '*' },
+      Action: ['kms:Encrypt', 'kms:Decrypt', 'kms:ReEncrypt*', 'kms:GenerateDataKey*'],
+      Condition: { Bool: { 'aws:PrincipalIsAWSService': 'false' } },
+    });
+    const services = JSON.stringify(deny!.Condition!.StringNotEquals!['kms:ViaService']);
+    expect(services).toContain('"dynamodb."');
+    expect(services).toContain('"lambda."');
+    expect((services.match(/amazonaws\.com/g) ?? []).length).toBe(2);
+  });
+
+  it("lets only CloudWatch Logs, for this deployment's log groups, use the logs key", () => {
+    const statements = keyStatements(keyNamed('LogsKey'));
+    const allow = statements.find((st) => st.Sid === 'AllowCloudWatchLogs');
+    const deny = statements.find((st) => st.Effect === 'Deny');
+    const groups = JSON.stringify(
+      allow?.Condition?.ArnLike?.['kms:EncryptionContext:aws:logs:arn'],
+    );
+    expect(JSON.stringify(allow?.Principal)).toContain('"logs."');
+    expect(groups).toContain(':log-group:/ampwarden/amplify-ampwarden-local-sandbox-');
+    expect(groups).toMatch(/\/\*"\]\]\}$/);
+    expect(
+      JSON.stringify(deny?.Condition?.ArnNotLike?.['kms:EncryptionContext:aws:logs:arn']),
+    ).toBe(groups);
+    // Only the account root (key administration) and Logs are allowed anything.
+    expect(statements.filter((st) => st.Effect === 'Allow')).toHaveLength(2);
+  });
+
+  it('names every router log group under the deployment prefix and encrypts it', () => {
+    const groups = Object.values(resourcesById).filter((r) => r.Type === 'AWS::Logs::LogGroup');
+    expect(groups.map((g) => g.Properties?.LogGroupName).toSorted()).toEqual(
+      ['api', 'icons', 'identity'].map(
+        (n) => `/ampwarden/amplify-ampwarden-local-sandbox-c6cec62206/${n}`,
+      ),
+    );
+    for (const fn of lambdas()) {
+      expect(JSON.stringify(fn.Properties?.KmsKeyArn)).toMatch(/dataTableKey[0-9A-F]{8}Arn/);
+    }
+  });
+
+  it('lets each router write to its encrypted log group through Logs only', () => {
+    const policies = Object.values(resourcesById).filter((r) => r.Type === 'AWS::IAM::Policy');
+    const writers = policies.flatMap((p) =>
+      (
+        (p.Properties!.PolicyDocument as { Statement?: (KeyStatement & { Resource: unknown })[] })
+          .Statement ?? []
+      ).filter((st) => /LogsKey[0-9A-F]{8}/.test(JSON.stringify(st.Resource))),
+    );
+    expect(writers).toHaveLength(3);
+    for (const st of writers) {
+      expect(st.Action).toEqual(['kms:Encrypt', 'kms:GenerateDataKey*', 'kms:DescribeKey']);
+      expect(JSON.stringify(st.Condition?.StringEquals?.['kms:ViaService'])).toContain('"logs."');
+    }
+  });
+
+  it('fails the synth on an unknown AMPWARDEN_ENCRYPTION_KEYS value', () => {
+    const outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-'));
+    outdirs.push(outdir);
+    const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
+      encoding: 'utf8',
+      env: { ...process.env, AMPWARDEN_ENCRYPTION_KEYS: 'none' },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('AMPWARDEN_ENCRYPTION_KEYS must be');
+  }, 120_000);
+});
+
 // The synth above is a sandbox; branch deployments must keep their data.
 describe('synthesized branch backend', () => {
   let branchDir: string;
   let branchResources: (Resource & { DeletionPolicy?: string })[] = [];
+  let branchById: Record<string, Resource> = {};
 
   beforeAll(() => {
     branchDir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
@@ -283,14 +411,16 @@ describe('synthesized branch backend', () => {
     if (result.status !== 0) {
       throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
     }
-    branchResources = readdirSync(branchDir)
+    const templates = readdirSync(branchDir)
       .filter((file) => file.endsWith('.template.json'))
-      .flatMap((file) => {
-        const template = JSON.parse(readFileSync(join(branchDir, file), 'utf8')) as {
-          Resources?: Record<string, Resource & { DeletionPolicy?: string }>;
-        };
-        return Object.values(template.Resources ?? {});
-      });
+      .map(
+        (file) =>
+          JSON.parse(readFileSync(join(branchDir, file), 'utf8')) as {
+            Resources?: Record<string, Resource & { DeletionPolicy?: string }>;
+          },
+      );
+    branchById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
+    branchResources = templates.flatMap((t) => Object.values(t.Resources ?? {}));
   }, 180_000);
 
   afterAll(() => {
@@ -299,10 +429,26 @@ describe('synthesized branch backend', () => {
 
   it('retains the table and its key and turns on deletion protection', () => {
     const table = branchResources.find((r) => r.Type === 'AWS::DynamoDB::Table');
-    const key = branchResources.find((r) => r.Type === 'AWS::KMS::Key');
+    const keys = branchResources.filter((r) => r.Type === 'AWS::KMS::Key');
     expect(table?.DeletionPolicy).toBe('Retain');
     expect(table?.Properties?.DeletionProtectionEnabled).toBe(true);
-    expect(key?.DeletionPolicy).toBe('Retain');
+    expect(keys).toHaveLength(2);
+    for (const key of keys) {
+      expect(key.DeletionPolicy).toBe('Retain');
+    }
+  });
+
+  it("passes the encryption guard, exempting only Amplify's branch linker", () => {
+    expect(encryptionViolations(branchById, 'customer-managed')).toEqual([]);
+    const unencrypted = Object.entries(branchById).filter(
+      ([, r]) =>
+        r.Type === 'AWS::Lambda::Function' &&
+        r.Properties?.Environment !== undefined &&
+        r.Properties.KmsKeyArn === undefined,
+    );
+    expect(unencrypted.map(([id]) => id)).toEqual([
+      expect.stringMatching(/^AmplifyBranchLinkerCustomResourceProviderframeworkonEvent/),
+    ]);
   });
 
   it('lets a sandbox be torn down', () => {
@@ -311,8 +457,12 @@ describe('synthesized branch backend', () => {
     expect(table?.DeletionPolicy).toBe('Delete');
     expect(table?.Properties?.DeletionProtectionEnabled).toBe(false);
     // CDK keeps keys by default; a sandbox's would linger and cost money.
-    const key = resources.find((r) => r.Type === 'AWS::KMS::Key') as
-      (Resource & { DeletionPolicy?: string }) | undefined;
-    expect(key?.DeletionPolicy).toBe('Delete');
+    const keys = resources.filter((r) => r.Type === 'AWS::KMS::Key') as (Resource & {
+      DeletionPolicy?: string;
+    })[];
+    expect(keys).toHaveLength(2);
+    for (const key of keys) {
+      expect(key.DeletionPolicy).toBe('Delete');
+    }
   });
 });

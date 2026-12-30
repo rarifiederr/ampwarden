@@ -2,6 +2,13 @@ import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
 import { TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
+import {
+  defineKeys,
+  encryptFunctions,
+  encryptionKeysFromEnv,
+  logGroupPrefix,
+  rootStackName,
+} from './custom/encryption';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { defineHttpApi } from './custom/http-api';
 import { api } from './functions/api/resource';
@@ -26,9 +33,24 @@ for (const fn of [backend.identity, backend.api, backend.icons]) {
 
 // The DynamoDB table (#8). Only sandboxes are disposable: any other deployment type, or a
 // missing one, keeps its data if the stack is ever deleted.
-const { table } = defineData(backend.createStack('data'), {
-  retain: backend.stack.node.tryGetContext('amplify-backend-type') !== 'sandbox',
+const retain = backend.stack.node.tryGetContext('amplify-backend-type') !== 'sandbox';
+const dataStack = backend.createStack('data');
+
+// Encryption at rest (#78, ADR 4): the data key and the logs key, or AWS managed keys if the
+// deployment sets AMPWARDEN_ENCRYPTION_KEYS=aws-managed.
+const logPrefix = logGroupPrefix(rootStackName(backend.stack));
+const keys = defineKeys(dataStack, {
+  setting: encryptionKeysFromEnv(),
+  retain,
+  logGroupPrefix: logPrefix,
 });
+encryptFunctions(
+  { identity: backend.identity, api: backend.api, icons: backend.icons },
+  keys,
+  logPrefix,
+);
+
+const { table } = defineData(dataStack, { retain, keys });
 // Not icons: it never touches vault data.
 for (const fn of [backend.identity, backend.api]) {
   table.grantReadWriteData(fn.resources.lambda);
