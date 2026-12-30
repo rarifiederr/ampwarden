@@ -29,6 +29,9 @@ export interface RouterOptions {
   vaultOrigin?: () => string | undefined;
 }
 
+/** The web vault origin from the `VAULT_ORIGIN` environment variable, read on each call. */
+export const defaultVaultOrigin = (): string | undefined => process.env.VAULT_ORIGIN || undefined;
+
 /**
  * Headers on every response. Vault data must never be cached by CloudFront or the browser, and
  * responses must not be sniffed as another content type.
@@ -53,7 +56,7 @@ export const DEFAULT_HEADERS: Readonly<Record<string, string>> = {
  */
 export function createRouter(options: RouterOptions): Router {
   const log = options.log ?? writeLog;
-  const vaultOrigin = options.vaultOrigin ?? (() => process.env.VAULT_ORIGIN || undefined);
+  const vaultOrigin = options.vaultOrigin ?? defaultVaultOrigin;
   // Middleware and handlers go on the root app, so paths outside the base path (which the
   // gateway doesn't route here) still get headers, CORS and a log line.
   const app = new Hono<RouterEnv>();

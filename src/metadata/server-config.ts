@@ -83,10 +83,23 @@ export function buildServerConfig(options: ServerConfigOptions): ServerConfigRes
  * which the CloudFront issue sets), or else the origin the request arrived on. The fallback is
  * the API Gateway URL in a sandbox without CloudFront, which is also the URL a client is given
  * there. Behind CloudFront the request's host is the API Gateway origin rather than the vault
- * hostname, which is why the configured origin wins.
+ * hostname, which is why the configured origin wins. A configured `http:` origin is used only on a
+ * loopback host. (#22 should fail the synth when a branch deployment's `VAULT_ORIGIN` is missing or
+ * invalid; until then a bad value falls back silently, like CORS.)
  */
 export function publicOrigin(configured: string | undefined, requestUrl: string): string {
-  return normalizeOrigin(configured) ?? new URL(requestUrl).origin;
+  const origin = normalizeOrigin(configured);
+  return origin && isSecureOrigin(origin) ? origin : new URL(requestUrl).origin;
+}
+
+/**
+ * Whether clients may be sent to `origin`: https, or plain http only on a loopback host for local
+ * development. A misconfigured `http:` vault origin must not tell clients to send logins and vault
+ * data in the clear.
+ */
+function isSecureOrigin(origin: string): boolean {
+  const url = new URL(origin);
+  return url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
 /** A full or abbreviated lowercase commit hash. */

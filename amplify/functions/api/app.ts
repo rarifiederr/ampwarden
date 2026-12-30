@@ -1,4 +1,4 @@
-import { createRouter, type RouterOptions } from '../../../src/http/index';
+import { createRouter, defaultVaultOrigin, type RouterOptions } from '../../../src/http/index';
 import {
   BITWARDEN_SERVER_VERSION,
   buildServerConfig,
@@ -25,7 +25,8 @@ export interface ApiAppOptions extends Omit<RouterOptions, 'basePath'> {
 export function createApiApp(options: ApiAppOptions = {}) {
   const { gitHash, registrationEnabled, ...routerOptions } = options;
   const app = createRouter({ ...routerOptions, basePath: '/api' });
-  const vaultOrigin = options.vaultOrigin ?? (() => process.env.VAULT_ORIGIN || undefined);
+  // The same origin CORS allows, so the two can't disagree.
+  const vaultOrigin = options.vaultOrigin ?? defaultVaultOrigin;
   const readGitHash = gitHash ?? (() => process.env.GIT_HASH);
 
   // Health checks. Like Vaultwarden and the Bitwarden server, both answer with the current time

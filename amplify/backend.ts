@@ -23,7 +23,8 @@ for (const fn of [backend.identity, backend.api, backend.icons]) {
 }
 
 // `/api/config` reports the commit a deployment was built from. Amplify Hosting sets
-// AWS_COMMIT_ID in branch builds; sandboxes have none and report null.
+// AWS_COMMIT_ID in branch builds; sandboxes have none and report null. It changes with every
+// commit, so each deployment updates the api Lambda's configuration (and restarts its instances).
 const gitHash = gitHashFrom(process.env.AWS_COMMIT_ID);
 if (gitHash) backend.api.addEnvironment('GIT_HASH', gitHash);
 

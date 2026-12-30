@@ -55,12 +55,21 @@ describe('GET /api/config contract', () => {
     expect(shapeOf(rest)).toEqual(shapeOf(vaultwardenRest));
     expect(featureStates).toBeTypeOf('object');
     expect(Array.isArray(featureStates)).toBe(false);
-    expect(vaultwardenFlags).toBeTypeOf('object');
+    // Vaultwarden's flags are booleans; any Ampwarden adds must be too.
+    expect(Object.values(vaultwardenFlags).every((flag) => typeof flag === 'boolean')).toBe(true);
+    expect(Object.values(featureStates).every((flag) => typeof flag === 'boolean')).toBe(true);
   });
 
   it('reports a null gitHash, as Vaultwarden does when built without one', async () => {
     const config = await getConfig(createApiApp({ ...silent, gitHash: () => undefined }));
     expect(config.gitHash).toBeNull();
+  });
+
+  it('reports a null gitHash when GIT_HASH is not a commit hash', async () => {
+    vi.stubEnv('GIT_HASH', 'not-a-hash');
+    expect((await getConfig()).gitHash).toBeNull();
+    const app = createApiApp({ ...silent, gitHash: () => 'ABCDEF0' });
+    expect((await getConfig(app)).gitHash).toBeNull();
   });
 
   it('answers on the deployed handler, unauthenticated, as uncacheable JSON', async () => {
@@ -153,6 +162,15 @@ describe('publicOrigin', () => {
     );
   });
 
+  it('accepts plain http only on a loopback host', () => {
+    const request = 'https://x.test/api/config';
+    expect(publicOrigin('http://localhost:8080', request)).toBe('http://localhost:8080');
+    expect(publicOrigin('http://127.0.0.1:8787', request)).toBe('http://127.0.0.1:8787');
+    expect(publicOrigin('http://[::1]:8787', request)).toBe('http://[::1]:8787');
+    expect(publicOrigin('http://vault.example.test', request)).toBe('https://x.test');
+    expect(publicOrigin('http://localhost.example.test', request)).toBe('https://x.test');
+  });
+
   it('ignores a configured value that is not an http(s) URL', () => {
     expect(publicOrigin('not a url', 'https://x.test/api/config')).toBe('https://x.test');
     expect(publicOrigin('ftp://vault.example.test', 'https://x.test/api/config')).toBe(
@@ -171,7 +189,16 @@ describe('gitHashFrom', () => {
   });
 
   it('rejects anything else', () => {
-    for (const value of [undefined, '', 'abc', 'ABCDEF0', 'abcdefg', 'a'.repeat(41), 'abcdef0\n']) {
+    for (const value of [
+      undefined,
+      '',
+      'abc',
+      'abcdef',
+      'ABCDEF0',
+      'abcdefg',
+      'a'.repeat(41),
+      'abcdef0\n',
+    ]) {
       expect(gitHashFrom(value)).toBeNull();
     }
   });

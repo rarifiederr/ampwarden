@@ -33,12 +33,15 @@ Both are defined in `src/metadata/server-config.ts` (`BITWARDEN_SERVER_VERSION`,
 | `gitHash`                         | the deployed commit, or `null`                           | Amplify Hosting's `AWS_COMMIT_ID`, passed to the api Lambda as `GIT_HASH` at synth   |
 | `server`                          | `Ampwarden` and the repository URL                       | clients show it as the third-party server they are connected to                     |
 | `settings.disableUserRegistration` | `true` until registration (#13) exists                  | so clients don't offer a sign-up that can't succeed                                  |
-| `environment`                     | `VAULT_ORIGIN`, plus `/api`, `/identity`, `/notifications` | one public origin (ADR 3); without `VAULT_ORIGIN`, the origin the request came in on |
+| `environment`                     | `VAULT_ORIGIN`, plus `/api`, `/identity`, `/notifications` | one public origin (ADR 3); without a usable `VAULT_ORIGIN` (https, or http on a loopback host), the origin the request came in on |
 | `environment.sso`                 | `""`                                                     | SSO is out of scope                                                                  |
+| `environment.fillAssistRules`      | left out                                                 | server-provided Fill Assist rules stay off; Vaultwarden `main` points it at Bitwarden's |
+| `settings.enableEmailVerification` | left out                                               | clients then treat email verification at registration as off, as with Vaultwarden; registration (#13) must support that flow |
+| `communication`                   | left out                                                 | SSO cookie bootstrap, out of scope; clients accept it missing                         |
 | `push`                            | `pushTechnology: 0` (SignalR), no VAPID key              | as for every self-hosted server                                                      |
 
 ## History
 
 | Date       | Version     | Flags | Change                                                                                       |
 | ---------- | ----------- | ----- | -------------------------------------------------------------------------------------------- |
-| 2026-12-29 | `2025.12.0` | none  | First `/api/config` (#11). The version Vaultwarden 1.35 reported. MVP login and sync (#13–#19) must meet what it implies, including the master password unlock data that clients since 2025.8.0 expect. |
+| 2026-12-29 | `2025.12.0` | none  | First `/api/config` (#11). The version Vaultwarden 1.35.0–1.36.0 report (its unreleased `main` reports `2026.6.0`). MVP login and sync (#13–#19) must meet what it implies, including the master password unlock data that clients since 2025.8.0 expect. |
