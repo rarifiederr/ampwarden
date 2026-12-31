@@ -77,10 +77,15 @@ export const splitKey = (key: Buffer): SymmetricKey => {
   return { encKey: key.subarray(0, 32), macKey: key.subarray(32) };
 };
 
-/** Encrypts to a type 2 EncString: `2.<iv>|<ciphertext>|<mac>`, all base64. */
+/**
+ * Encrypts to a type 2 EncString: `2.<iv>|<ciphertext>|<mac>`, all base64.
+ * AES-CBC is what the Bitwarden format specifies, and it is authenticated here:
+ * an HMAC-SHA256 over IV and ciphertext (encrypt-then-MAC) that `decrypt` checks
+ * before decrypting. A different mode would produce data no client can read.
+ */
 export function encrypt(data: Buffer | string, key: SymmetricKey): string {
   const iv = randomBytes(16);
-  const cipher = createCipheriv('aes-256-cbc', key.encKey, iv);
+  const cipher = createCipheriv('aes-256-cbc', key.encKey, iv); // NOSONAR: format-mandated CBC, MAC'd below
   const ct = Buffer.concat([cipher.update(data), cipher.final()]);
   const mac = createHmac('sha256', key.macKey).update(iv).update(ct).digest();
   return `2.${iv.toString('base64')}|${ct.toString('base64')}|${mac.toString('base64')}`;
@@ -99,7 +104,7 @@ export function decrypt(encString: string, key: SymmetricKey): Buffer {
   if (mac.length !== expected.length || !timingSafeEqual(mac, expected)) {
     throw new Error('EncString MAC mismatch');
   }
-  const decipher = createDecipheriv('aes-256-cbc', key.encKey, iv);
+  const decipher = createDecipheriv('aes-256-cbc', key.encKey, iv); // NOSONAR: MAC checked above
   return Buffer.concat([decipher.update(ct), decipher.final()]);
 }
 

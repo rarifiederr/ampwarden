@@ -155,9 +155,12 @@ describe('Compatibility workflow (#10)', () => {
     expect(trusting.map((step) => step.run)).toEqual(['node scripts/e2e.mjs --suite "$SUITE"']);
   });
 
-  it('installs the bw CLI from its own lockfile without install scripts', () => {
+  it('installs both packages from their lockfiles without install scripts', () => {
     const runs = job.steps.flatMap((step) => (step.run ? step.run.split('\n') : []));
     expect(runs).toContain('npm ci --prefix e2e --ignore-scripts');
+    // The harness needs no install scripts from the root packages either.
+    expect(runs).toContain('npm ci --ignore-scripts');
+    expect(runs.filter((run) => run.trim().startsWith('npm ci'))).toHaveLength(2);
   });
 });
 

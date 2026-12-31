@@ -37,7 +37,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=localhost \
   -keyout /tmp/vw-ssl/key.pem -out /tmp/vw-ssl/cert.pem
 docker run --rm -d --name vaultwarden-e2e -p 8443:80 -v /tmp/vw-ssl:/ssl:ro \
   -e ROCKET_TLS='{certs="/ssl/cert.pem",key="/ssl/key.pem"}' \
-  -e SIGNUPS_ALLOWED=true \
+  -e I_REALLY_WANT_VOLATILE_STORAGE=true -e SIGNUPS_ALLOWED=true \
   -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 \
   -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
   vaultwarden/server:1.38.0

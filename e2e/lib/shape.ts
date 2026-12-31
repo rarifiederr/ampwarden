@@ -13,7 +13,9 @@ export type Shape =
 export function shapeOf(value: unknown): Shape {
   if (value === null || value === undefined) return { kind: 'null' };
   if (Array.isArray(value)) {
-    return { kind: 'array', items: value.map(shapeOf).reduce<Shape | undefined>(merge, undefined) };
+    let items: Shape | undefined;
+    for (const element of value) items = merge(items, shapeOf(element));
+    return { kind: 'array', items };
   }
   switch (typeof value) {
     case 'boolean':

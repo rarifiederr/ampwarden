@@ -33,8 +33,11 @@ export interface RequestOptions {
 }
 
 /** Joins a server base URL (with or without a trailing slash) and a path. */
-export const joinUrl = (base: string, path: string): string =>
-  `${base.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`;
+export function joinUrl(base: string, path: string): string {
+  let end = base.length;
+  while (end > 0 && base[end - 1] === '/') end--;
+  return `${base.slice(0, end)}${path.startsWith('/') ? path : `/${path}`}`;
+}
 
 export async function request(
   baseUrl: string,

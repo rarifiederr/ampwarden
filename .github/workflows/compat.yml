@@ -63,7 +63,7 @@ jobs:
 
       - name: Install
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm ci --prefix e2e --ignore-scripts
 
       # The bw CLI only connects over HTTPS, so Vaultwarden serves TLS with a
@@ -79,7 +79,7 @@ jobs:
             -keyout "$ssl/key.pem" -out "$ssl/cert.pem"
           docker run -d --name vaultwarden -p 8443:80 -v "$ssl:/ssl:ro" \
             -e ROCKET_TLS='{certs="/ssl/cert.pem",key="/ssl/key.pem"}' \
-            -e SIGNUPS_ALLOWED=true \
+            -e I_REALLY_WANT_VOLATILE_STORAGE=true -e SIGNUPS_ALLOWED=true \
             -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 \
             -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
             "$VAULTWARDEN_IMAGE"

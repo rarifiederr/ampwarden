@@ -57,6 +57,7 @@ describe('request', () => {
   it('joins base URLs with or without a trailing slash', () => {
     expect(joinUrl('http://h:8080/', '/api/alive')).toBe('http://h:8080/api/alive');
     expect(joinUrl('https://h/base', 'api/alive')).toBe('https://h/base/api/alive');
+    expect(joinUrl('https://h//', '/a')).toBe('https://h/a');
   });
 
   it('sends JSON or form bodies with client headers and a bearer token', async () => {
