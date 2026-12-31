@@ -4,39 +4,60 @@ import type { StepResult } from './steps';
 
 const isJson = (contentType: string) => /json/i.test(contentType);
 
+export interface StepComparison {
+  /** Differences a client could trip over: the step fails. */
+  problems: string[];
+  /**
+   * Keys only the target sends. Clients ignore keys they don't know, so these
+   * are reported but don't fail the step.
+   */
+  warnings: string[];
+}
+
+const fail = (problem: string): StepComparison => ({ problems: [problem], warnings: [] });
+
 /**
- * Lists how the target's response to a step differs from the reference's:
- * status code, whether the body is JSON, and the JSON shape. Empty means the
- * step matches.
+ * Compares the target's response to a step with the reference's: status code,
+ * whether there is a JSON body, and the JSON shape.
  */
 export function compareStep(
   reference: StepResult,
   target: StepResult,
   ignore: readonly string[] = [],
-): string[] {
+): StepComparison {
   if (reference.skipped !== undefined) {
-    return [`the reference server could not run this step: ${reference.skipped}`];
+    return fail(`the reference server could not run this step: ${reference.skipped}`);
   }
-  if (target.skipped !== undefined) return [`skipped on the target: ${target.skipped}`];
+  if (target.skipped !== undefined) return fail(`skipped on the target: ${target.skipped}`);
 
   const ref = reference.result;
   const tgt = target.result;
   const problems: string[] = [];
+  const warnings: string[] = [];
   if (ref.status !== tgt.status) {
     problems.push(`status ${tgt.status}, reference ${ref.status}`);
   }
-  if (isJson(ref.contentType) !== isJson(tgt.contentType)) {
+  // Clients read only the status of an error without a JSON body (Vaultwarden's
+  // 401 is text/html), so a JSON error body there is fine.
+  const plainError = ref.status >= 400 && ref.json === undefined;
+  if (!plainError && isJson(ref.contentType) !== isJson(tgt.contentType)) {
     problems.push(
       `content type ${tgt.contentType || 'none'}, reference ${ref.contentType || 'none'}`,
+    );
+  } else if (!plainError && (ref.json === undefined) !== (tgt.json === undefined)) {
+    problems.push(
+      ref.json === undefined
+        ? 'a JSON body where the reference sent none'
+        : 'no JSON body (empty or unparseable) where the reference sent one',
     );
   }
   // Compare shapes only when both answered alike: two different errors are one problem, not a list.
   if (problems.length === 0 && ref.json !== undefined && tgt.json !== undefined) {
-    problems.push(
-      ...compareShapes(shapeOf(ref.json), shapeOf(tgt.json), ignore).map(formatDifference),
-    );
+    for (const difference of compareShapes(shapeOf(ref.json), shapeOf(tgt.json), ignore)) {
+      (difference.kind === 'extra' ? warnings : problems).push(formatDifference(difference));
+    }
   }
-  return problems;
+  return { problems, warnings };
 }
 
 const escapeCell = (text: string) => text.replaceAll('|', String.raw`\|`).replaceAll('\n', ' ');
@@ -45,7 +66,7 @@ const escapeCell = (text: string) => text.replaceAll('|', String.raw`\|`).replac
 export function summaryMarkdown(
   referenceUrl: string,
   targetUrl: string,
-  rows: { step: string; problems: string[] }[],
+  rows: ({ step: string } & StepComparison)[],
 ): string {
   const failed = rows.filter((row) => row.problems.length > 0).length;
   return [
@@ -58,9 +79,12 @@ export function summaryMarkdown(
     '| --- | --- |',
     ...rows.map(
       (row) =>
-        `| ${escapeCell(row.step)} | ${
-          row.problems.length === 0 ? 'matches' : row.problems.map(escapeCell).join('<br>')
-        } |`,
+        `| ${escapeCell(row.step)} | ${[
+          ...(row.problems.length === 0 ? ['matches'] : row.problems),
+          ...row.warnings.map((warning) => `warning: ${warning}`),
+        ]
+          .map(escapeCell)
+          .join('<br>')} |`,
     ),
     '',
   ].join('\n');

@@ -4,17 +4,19 @@
 //   npm run test:contract -- --reference <url> --target <url> [vitest options]
 //   node scripts/e2e.mjs --suite all --reference <url> --target <url>
 //
-// The bw CLI only talks to HTTPS servers; for a self-signed local server, point
-// NODE_EXTRA_CA_CERTS at its certificate.
-//
 // --target and --reference fall back to AMPWARDEN_E2E_TARGET and
 // AMPWARDEN_E2E_REFERENCE. Other arguments go to Vitest (for example -t <name>).
+// Naming suite files (e2e/<name>.e2e.ts) runs only those instead of the suite.
+//
+// The bw CLI only talks to HTTPS servers; for a self-signed local server, point
+// NODE_EXTRA_CA_CERTS at its certificate.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
+const root = fileURLToPath(new URL('..', import.meta.url));
 const SUITES = {
   e2e: ['e2e/cli.e2e.ts', 'e2e/large-vault.e2e.ts'],
   contract: ['e2e/contract.e2e.ts'],
@@ -26,19 +28,33 @@ const fail = (message) => {
   process.exit(2);
 };
 
-const { values } = parseArgs({
-  options: {
-    target: { type: 'string' },
-    reference: { type: 'string' },
-    suite: { type: 'string', default: 'e2e' },
-    'skip-large': { type: 'boolean', default: false },
-  },
-  allowPositionals: true,
-  strict: false,
-});
+// Our options take a value (--target x or --target=x) except --skip-large.
+// Everything else is passed to Vitest untouched, in order.
+const options = { suite: 'e2e', 'skip-large': false };
+const passthrough = [];
+const args = process.argv.slice(2);
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
+  const [flag, inline] = arg.split(/=(.*)/s);
+  if (flag === '--skip-large') {
+    options['skip-large'] = true;
+  } else if (['--target', '--reference', '--suite'].includes(flag)) {
+    const value = inline ?? args[++i];
+    if (value === undefined) fail(`${flag} needs a value`);
+    options[flag.slice(2)] = value;
+  } else {
+    passthrough.push(arg);
+  }
+}
 
-const files = SUITES[values.suite];
-if (!files) fail(`unknown suite "${values.suite}"; use one of: ${Object.keys(SUITES).join(', ')}`);
+if (!Object.hasOwn(SUITES, options.suite)) {
+  fail(`unknown suite "${options.suite}"; use one of: ${Object.keys(SUITES).join(', ')}`);
+}
+const named = passthrough.filter((arg) => arg.endsWith('.e2e.ts'));
+const files = named.length > 0 ? [] : SUITES[options.suite];
+const runs = named.length > 0 ? named : files;
+const needsBw = runs.some((file) => !file.endsWith('contract.e2e.ts'));
+const needsReference = runs.some((file) => file.endsWith('contract.e2e.ts'));
 
 const checkUrl = (name, value) => {
   if (!value) return undefined;
@@ -46,37 +62,35 @@ const checkUrl = (name, value) => {
   try {
     url = new URL(value);
   } catch {
-    fail(`--${name} must be a URL, got "${value}"`);
+    fail(`--${name} must be a URL`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') fail(`--${name} must be http(s)`);
+  // The URL is printed in logs and CI summaries, so it must not carry credentials.
+  if (url.username || url.password) fail(`--${name} must not contain a user name or password`);
   return value;
 };
 
-const target = checkUrl('target', values.target ?? process.env.AMPWARDEN_E2E_TARGET);
-const reference = checkUrl('reference', values.reference ?? process.env.AMPWARDEN_E2E_REFERENCE);
-if (!target)
+const target = checkUrl('target', options.target ?? process.env.AMPWARDEN_E2E_TARGET);
+const reference = checkUrl('reference', options.reference ?? process.env.AMPWARDEN_E2E_REFERENCE);
+if (!target) {
   fail('--target <url> is required: the server under test, for example https://localhost:8443');
-if (values.suite !== 'e2e' && !reference) {
+}
+if (needsReference && !reference) {
   fail('--reference <url> is required for the contract suite: a Vaultwarden server');
 }
 // The release builds of the bw CLI refuse plain HTTP servers, localhost included.
-if (values.suite !== 'contract' && new URL(target).protocol !== 'https:') {
+if (needsBw && new URL(target).protocol !== 'https:') {
   fail(
     'The bw CLI only connects to HTTPS servers: give an https:// --target (see docs/testing.md)',
   );
 }
-if (values.suite !== 'contract' && !existsSync('e2e/node_modules/.bin/bw')) {
-  fail('The Bitwarden CLI is not installed. Run `npm ci --prefix e2e` first.');
+if (
+  needsBw &&
+  !process.env.AMPWARDEN_E2E_BW &&
+  !existsSync(join(root, 'e2e/node_modules/.bin/bw'))
+) {
+  fail('The Bitwarden CLI is not installed. Run `npm ci --prefix e2e --ignore-scripts` first.');
 }
-
-// parseArgs with strict: false files unknown flags under values; pass them through as given.
-const known = new Set(['target', 'reference', 'suite', 'skip-large']);
-const passthrough = process.argv.slice(2).filter((arg, i, all) => {
-  const name = arg.replace(/^--?/, '').split('=')[0];
-  if (arg.startsWith('-') && known.has(name)) return false;
-  const previous = all[i - 1]?.replace(/^--?/, '');
-  return !(previous && ['target', 'reference', 'suite'].includes(previous) && !arg.startsWith('-'));
-});
 
 // vitest.mjs is the package's bin; its exports map doesn't expose it, so find it beside package.json.
 const vitest = join(
@@ -87,12 +101,13 @@ const result = spawnSync(
   process.execPath,
   [vitest, 'run', '--config', 'vitest.e2e.config.ts', ...files, ...passthrough],
   {
+    cwd: root,
     stdio: 'inherit',
     env: {
       ...process.env,
       AMPWARDEN_E2E_TARGET: target,
       ...(reference ? { AMPWARDEN_E2E_REFERENCE: reference } : {}),
-      ...(values['skip-large'] ? { AMPWARDEN_E2E_SKIP_LARGE: '1' } : {}),
+      ...(options['skip-large'] ? { AMPWARDEN_E2E_SKIP_LARGE: '1' } : {}),
     },
   },
 );

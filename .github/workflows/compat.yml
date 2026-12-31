@@ -3,7 +3,8 @@
 #
 # - On demand (Actions > Compatibility > Run workflow): give the URL of the server
 #   to test, for example the staging stack. The suites create throwaway accounts
-#   on it under example.com addresses and delete them afterwards.
+#   on it under example.com addresses and delete them afterwards. The URL shows
+#   in the public run log; never give it a production server.
 # - On pull requests that change the harness: both suites run against the
 #   Vaultwarden container itself, which checks that the harness works.
 #
@@ -29,6 +30,8 @@ on:
       - scripts/e2e.mjs
       - vitest.e2e.config.ts
       - .github/workflows/compat.yml
+      - package-lock.json
+      - .nvmrc
 
 permissions:
   contents: read
@@ -64,7 +67,8 @@ jobs:
           npm ci --prefix e2e --ignore-scripts
 
       # The bw CLI only connects over HTTPS, so Vaultwarden serves TLS with a
-      # throwaway certificate that Node (the harness and the CLI) is told to trust.
+      # throwaway certificate that Node (the harness and the CLI) trusts in the
+      # step that runs the suites, and nowhere else.
       # The raised rate limits let the suites register and log in many times.
       - name: Start Vaultwarden
         run: |
@@ -79,7 +83,6 @@ jobs:
             -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 \
             -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
             "$VAULTWARDEN_IMAGE"
-          echo "NODE_EXTRA_CA_CERTS=$ssl/cert.pem" >> "$GITHUB_ENV"
           for _ in $(seq 60); do
             curl -fsS --cacert "$ssl/cert.pem" https://localhost:8443/alive > /dev/null && exit 0
             sleep 2
@@ -92,6 +95,7 @@ jobs:
       # interpolated into the script, so it can't inject shell commands.
       - name: Run the suites
         env:
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/vaultwarden-ssl/cert.pem
           AMPWARDEN_E2E_REFERENCE: https://localhost:8443
           AMPWARDEN_E2E_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'https://localhost:8443' }}
           SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'all' }}

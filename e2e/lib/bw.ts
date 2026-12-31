@@ -46,11 +46,13 @@ export class Bw {
       const child = execFile(
         bwPath(),
         [...args, '--nointeraction'],
-        { env, timeout: 300_000, maxBuffer: 256 * 1024 * 1024 },
+        // Below Vitest's 300 s test timeout, so a hung CLI is reported as such.
+        { env, timeout: 240_000, maxBuffer: 256 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) {
             const message = stderr.trim().split('\n').slice(-3).join(' | ');
-            reject(new BwError(`bw ${args[0]} failed (${error.code ?? error.signal}): ${message}`));
+            const status = error.killed ? 'timed out' : (error.code ?? error.signal);
+            reject(new BwError(`bw ${args[0]} failed (${status}): ${message}`));
           } else {
             resolve(stdout.trim());
           }

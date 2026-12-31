@@ -23,7 +23,7 @@ runs with AWS credentials, never installs it. Install it once:
 npm ci --prefix e2e --ignore-scripts
 ```
 
-Node 26 (`.nvmrc`) is needed for Argon2id fixtures (`crypto.argon2`).
+Argon2id fixtures need `crypto.argon2`, in Node 24.7 and later (the repository pins Node 26 in `.nvmrc`).
 
 The release builds of the `bw` CLI refuse plain-HTTP servers, `localhost`
 included, so every server the end-to-end suite talks to must serve HTTPS. For a
@@ -66,13 +66,18 @@ node scripts/e2e.mjs --suite all --reference https://localhost:8443 --target <ur
 
 `--target` and `--reference` fall back to `AMPWARDEN_E2E_TARGET` and
 `AMPWARDEN_E2E_REFERENCE`. Anything else is passed to Vitest, for example
-`-t 'Argon2id'` to run one group. The target is the server URL a Bitwarden client
+`-t 'Argon2id'` to run one group. Naming suite files (`e2e/large-vault.e2e.ts`)
+runs only those. The tests in a CLI group build on each other (the folder, then
+the item in it), so filter by group, not by a single test. The target is the server URL a Bitwarden client
 would use: for a sandbox, `custom.apiUrl` from `amplify_outputs.json` until the
 CloudFront distribution (#22) gives it a hostname.
 
 Every run creates new accounts with random `e2e-…@example.com` addresses and
-deletes them at the end (best effort: an interrupted run can leave accounts
-behind). Never point the suites at a server whose accounts you can't spare.
+random passwords unrelated to them, and deletes them at the end. Cleanup is best
+effort: a cleanup that fails prints a warning naming the address (and adds it to
+the CI job summary), but a cancelled or timed-out run leaves its accounts behind.
+Never point the suites at a server whose accounts you can't spare, and never at
+production.
 
 ### Against Ampwarden
 
@@ -80,6 +85,10 @@ The harness registers through `POST /identity/accounts/register/send-verificatio
 and expects the token in the response, as Vaultwarden returns it when it doesn't
 mail it. A server that mails the token (Ampwarden with SES on, see #13) can't be
 registered against this way; the harness stops with an error that says so.
+That also means the target must allow open sign-up while the suites run.
+
+The repository is public, and so are its Actions logs: a target URL given to the
+workflow appears in the run log and the job summary.
 
 ## What each suite checks
 
@@ -105,31 +114,52 @@ mistake on either side (the harness or the server) fails these tests.
 The size test imports a generated 5,000-item vault (20 folders) in one
 `POST /api/ciphers/import`, as a client import sends it, checks that
 `GET /api/sync` returns every item, and has the CLI decrypt them all. It records
-the import request and sync response sizes as test annotations, because Lambda
-caps payloads at 6 MB. For reference, Vaultwarden 1.38.0 takes a 3.5 MB import
+the import request and sync response sizes (in the terminal, as test
+annotations and in the CI job summary), and flags a response over Lambda's 6 MB
+payload limit. It also checks that the import's folder assignments were kept. For reference, Vaultwarden 1.38.0 takes a 3.5 MB import
 request (1.7 MB gzipped) and returns a 6.4 MB uncompressed sync response for this
 vault, so Ampwarden's sync has to compress (#20).
 
 ### Contract (`e2e/contract.e2e.ts`)
 
 `e2e/contract/steps.ts` scripts what a client does from first launch: server
-metadata, prelogin, registration, password and refresh grants (and a wrong
-password), profile, known-device check, domains, folder and cipher CRUD including
-trash and restore, sync (with and without domains, and without a token), and
-account deletion. The script runs against both servers in parallel, each with
+metadata, prelogin (`/prelogin/password`, which the CLI calls, and `/prelogin`),
+registration, the known-device check before and after login, password and
+refresh grants (and a wrong password), config again once signed in, profile,
+keys, revision date, password verification, domains, folder and cipher CRUD
+including edit, trash and restore, a small import, sync (with and without
+domains, and without a token), and account deletion. Steps after the refresh
+grant use the refreshed token. The script runs against both servers in parallel, each with
 its own fresh account, and for every step the target must match the reference:
 
 - the same status code;
 - a JSON body where the reference sent one, and none where it didn't;
 - the same JSON shape: the same keys at every path, with the same types.
 
-Values are never compared or printed. Null on either side matches any type (a
-nullable field's value depends on data), an empty array matches any array, and a
-step can ignore paths that legitimately differ, such as the feature flags in
-`/api/config`. A step that needs a value from an earlier step that failed (an
+Values are never compared or printed. The rules follow what clients actually
+depend on:
+
+- Null on either side matches any type (a nullable field's value depends on
+  data), and an empty array matches any array.
+- Keys that differ only in the case of their first letter match, because
+  clients read response keys that way (`ErrorModel` and `errorModel`).
+- A key only the target sends is a warning, not a failure: clients ignore keys
+  they don't know. A key only the reference sends fails.
+- For an error the reference answers without a JSON body (Vaultwarden's 401 is
+  `text/html`), only the status is compared.
+- A step can ignore paths that legitimately differ: the feature flags in
+  `/api/config`, and keys Vaultwarden adds for itself that no client reads
+  (`profile._status`, `profile.organizationsNew`, `policiesNew` in sync). A step that needs a value from an earlier step that failed (an
 access token, a folder id) is reported as skipped on that server, and fails.
 
-In CI the suite writes a table of every step's result to the job summary.
+In CI the suite writes a table of every step's result, warnings included, to the
+job summary.
+
+Known gaps, for later issues: the contract account uses PBKDF2 only; empty
+lists (sends, collections, policies) are never compared by shape; registration
+uses the long-standing flat `register/finish` body, not the newer
+`masterPasswordAuthentication`/`masterPasswordUnlock` one; and archive is not
+covered.
 
 ## In CI
 

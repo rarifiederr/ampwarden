@@ -47,6 +47,29 @@ describe('master key derivation', () => {
     expect(deriveMasterKey('pw', 'a@example.com', PBKDF2)).not.toEqual(key);
   });
 
+  // Regression vectors at the fixture settings (Argon2id 3 passes, 64 MiB, 4 lanes;
+  // PBKDF2 600,000), recorded from this code on the day the bw CLI logged in to
+  // accounts it registered and decrypted their vaults. They pin the details a
+  // refactor could break unnoticed: MiB to KiB, the lane count and the
+  // SHA-256(email) salt. The CLI end-to-end run is the real check.
+  it('matches the recorded master keys for the fixture KDF settings', () => {
+    const password = 'correct horse battery staple';
+    const email = ' Vector@Example.com';
+    expect(
+      deriveMasterKey(password, email, {
+        kdf: KdfType.Argon2id,
+        kdfIterations: 3,
+        kdfMemory: 64,
+        kdfParallelism: 4,
+      }).toString('hex'),
+    ).toBe('603b2eabb07edd76b62de911077caf6048504a4d05a6c10d170ccaddfe1f1d73');
+    expect(
+      deriveMasterKey(password, email, { kdf: KdfType.PBKDF2, kdfIterations: 600_000 }).toString(
+        'hex',
+      ),
+    ).toBe('f56607df329500acd0076601ad69d9352566adab2e8f98a535b194e53b83b9b8');
+  });
+
   it('hashes the master key with one PBKDF2 round salted by the password', () => {
     const masterKey = Buffer.alloc(32, 7);
     expect(masterPasswordHash(masterKey, 'pw')).toBe(

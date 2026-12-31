@@ -14,8 +14,12 @@ interface BwItem {
   login?: { username?: string; password?: string; uris?: { uri: string }[] };
 }
 
+// The tests in each group build on each other (the folder, then the item in it), so
+// filter by group (`-t Argon2id`), not by a single test.
 describe.each(Object.entries(KDFS))('bw CLI with a %s account', (label, kdf) => {
   let account: TestAccount;
+  // Only a registered account is cleaned up, so a failed registration isn't reported as a leftover.
+  let registered = false;
   let bw: Bw;
   let folderId: string;
   let itemId: string;
@@ -23,13 +27,14 @@ describe.each(Object.entries(KDFS))('bw CLI with a %s account', (label, kdf) => 
   beforeAll(async () => {
     account = testAccount(label, kdf);
     await register(target(), account);
+    registered = true;
     bw = await Bw.create();
     await bw.configServer(target());
   });
 
   afterAll(async () => {
     await bw?.dispose();
-    if (account) await cleanUp(target(), account);
+    if (registered) await cleanUp(target(), account);
   });
 
   it('logs in and syncs', async () => {
@@ -97,15 +102,18 @@ describe.each(Object.entries(KDFS))('bw CLI with a %s account', (label, kdf) => 
   });
 
   it('moves the item to the trash and restores it', async () => {
+    const ids = async (args: string[]) =>
+      (await bw.json<BwItem[]>(['list', 'items', ...args])).map((i) => i.id);
+
     await bw.run(['delete', 'item', itemId]);
     await bw.run(['sync']);
-    const trash = await bw.json<BwItem[]>(['list', 'items', '--trash']);
-    expect(trash.map((i) => i.id)).toContain(itemId);
+    expect(await ids(['--trash'])).toContain(itemId);
+    expect(await ids([])).not.toContain(itemId);
 
     await bw.run(['restore', 'item', itemId]);
     await bw.run(['sync']);
-    const items = await bw.json<BwItem[]>(['list', 'items']);
-    expect(items.map((i) => i.id)).toContain(itemId);
+    expect(await ids([])).toContain(itemId);
+    expect(await ids(['--trash'])).not.toContain(itemId);
   });
 
   it('locks and unlocks with the master password', async () => {

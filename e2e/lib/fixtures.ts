@@ -35,11 +35,14 @@ export const KDFS: Record<'PBKDF2' | 'Argon2id', Kdf> = {
 
 /**
  * A new account with a unique address on the reserved example.com domain, so
- * runs never collide and never mail a real person.
+ * runs never collide and never mail a real person. The password is random and
+ * unrelated to the address: an address in a public CI log must not be enough to
+ * log in to a leftover account. The non-ASCII character checks UTF-8 handling.
  */
 export function testAccount(label: string, kdf: Kdf): TestAccount {
   const id = randomBytes(6).toString('hex');
-  return newAccount(`e2e-${label.toLowerCase()}-${id}@example.com`, `E2E pw ${id} ✓`, kdf);
+  const password = `${randomBytes(18).toString('base64url')} ✓`;
+  return newAccount(`e2e-${label.toLowerCase()}-${id}@example.com`, password, kdf);
 }
 
 /** The plain values of generated item `index`, so a test can check what a client decrypted. */

@@ -1,7 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STEPS, runScript } from '../e2e/contract/steps';
-import { HttpError, joinUrl, newAccount, register, request } from '../e2e/lib/client';
+import {
+  HttpError,
+  cleanUp,
+  deleteAccount,
+  joinUrl,
+  newAccount,
+  passwordGrantForm,
+  register,
+  registerFinishBody,
+  request,
+} from '../e2e/lib/client';
 import { KdfType, decrypt } from '../e2e/lib/crypto';
 import { KDFS, generatedItem, generatedVault, testAccount } from '../e2e/lib/fixtures';
 
@@ -141,6 +151,102 @@ describe('fixtures', () => {
   });
 });
 
+describe('fixtures', () => {
+  it('gives each account a random password unrelated to its address', () => {
+    const account = testAccount('X', KDF);
+    const id = account.email.slice('e2e-x-'.length, -'@example.com'.length);
+    expect(account.password).not.toContain(id);
+    expect(account.password.length).toBeGreaterThanOrEqual(24);
+    expect(testAccount('X', KDF).password).not.toBe(account.password);
+  });
+});
+
+describe('login and account requests', () => {
+  const account = newAccount('grant@example.com', 'pw', KDF);
+
+  it('sends the master password hash, never the password, in the password grant', () => {
+    const form = passwordGrantForm(account, 'device-1');
+    expect(form).toMatchObject({
+      grant_type: 'password',
+      username: 'grant@example.com',
+      password: account.keys.masterPasswordHash,
+      scope: 'api offline_access',
+      client_id: 'web',
+      deviceType: '9',
+      deviceIdentifier: 'device-1',
+    });
+    expect(Object.values(form)).not.toContain('pw');
+  });
+
+  it('sends the whole key pair when registering', () => {
+    const body = registerFinishBody(account, 't');
+    expect(body.userAsymmetricKeys).toEqual({
+      publicKey: account.keys.publicKey,
+      encryptedPrivateKey: account.keys.encryptedPrivateKey,
+    });
+  });
+
+  it('deletes an account with DELETE /api/accounts and the master password hash', async () => {
+    const calls = stubFetch(() => new Response(null, { status: 200 }));
+    await deleteAccount('http://h', account, {
+      accessToken: 'a',
+      refreshToken: 'r',
+      deviceIdentifier: 'd',
+    });
+    expect(calls[0]).toMatchObject({
+      url: 'http://h/api/accounts',
+      method: 'DELETE',
+      body: JSON.stringify({ masterPasswordHash: account.keys.masterPasswordHash }),
+    });
+    expect(calls[0]?.headers.Authorization).toBe('Bearer a');
+  });
+
+  it('cleans up by logging in and deleting, and warns with the address when it cannot', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.stubEnv('GITHUB_STEP_SUMMARY', '');
+    try {
+      const calls = stubFetch((call) =>
+        call.url.endsWith('/token')
+          ? json({ access_token: 'a', refresh_token: 'r' })
+          : new Response(null, { status: 200 }),
+      );
+      expect(await cleanUp('http://h', account)).toBe(true);
+      expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+        'POST /identity/connect/token',
+        'DELETE /api/accounts',
+      ]);
+      expect(stderr).not.toHaveBeenCalled();
+
+      stubFetch((call) =>
+        call.url.endsWith('/token')
+          ? json({ access_token: 'a', refresh_token: 'r' })
+          : new Response(null, { status: 400 }),
+      );
+      expect(await cleanUp('http://h', account)).toBe(false);
+      expect(String(stderr.mock.calls[0]?.[0])).toMatch(
+        /could not delete test account grant@example\.com on h: HTTP 400/,
+      );
+    } finally {
+      stderr.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+/** A server that implements just enough for the whole script, with distinct tokens per grant. */
+const fullServer = (call: Call) => {
+  const path = new URL(call.url).pathname;
+  if (path.endsWith('send-verification-email')) return json('verify-token');
+  if (path === '/identity/connect/token') {
+    return call.body?.includes('grant_type=refresh_token')
+      ? json({ access_token: 'refreshed', refresh_token: 'refresh-2' })
+      : json({ access_token: 'first', refresh_token: 'refresh-1' });
+  }
+  if (path === '/api/folders' && call.method === 'POST') return json({ id: 'folder-1' });
+  if (path === '/api/ciphers' && call.method === 'POST') return json({ id: 'cipher-1' });
+  return json({});
+};
+
 describe('contract script', () => {
   it('runs every step and skips the ones whose captures are missing', async () => {
     // A server that answers 404 to everything: nothing is captured after registration fails.
@@ -155,36 +261,102 @@ describe('contract script', () => {
       skipped: 'no folderId, accessToken from an earlier step',
     });
     expect(calls.every((call) => call.headers.Authorization === undefined)).toBe(true);
+    // Registration failed, so there is nothing to clean up: no extra requests.
+    expect(calls).toHaveLength(ran.length);
+  });
+
+  it('sends each step to the right method and path, in client order', async () => {
+    const calls = stubFetch(fullServer);
+    await runScript('http://h');
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`))
+      .toMatchInlineSnapshot(`
+      [
+        "GET /api/alive",
+        "GET /api/now",
+        "GET /api/version",
+        "GET /api/config",
+        "POST /identity/accounts/prelogin/password",
+        "POST /identity/accounts/prelogin",
+        "POST /identity/accounts/register/send-verification-email",
+        "POST /identity/accounts/register/finish",
+        "POST /identity/accounts/prelogin/password",
+        "POST /identity/accounts/prelogin",
+        "GET /api/devices/knowndevice",
+        "POST /identity/connect/token",
+        "POST /identity/connect/token",
+        "POST /identity/connect/token",
+        "GET /api/config",
+        "GET /api/accounts/profile",
+        "GET /api/accounts/keys",
+        "GET /api/accounts/revision-date",
+        "POST /api/accounts/verify-password",
+        "GET /api/devices/knowndevice",
+        "GET /api/settings/domains",
+        "POST /api/folders",
+        "PUT /api/folders/folder-1",
+        "GET /api/folders",
+        "POST /api/ciphers",
+        "PUT /api/ciphers/cipher-1",
+        "GET /api/ciphers/cipher-1",
+        "PUT /api/ciphers/cipher-1/delete",
+        "PUT /api/ciphers/cipher-1/restore",
+        "POST /api/ciphers/import",
+        "GET /api/sync",
+        "GET /api/sync?excludeDomains=true",
+        "GET /api/sync",
+        "DELETE /api/ciphers/cipher-1",
+        "DELETE /api/folders/folder-1",
+        "DELETE /api/accounts",
+      ]
+    `);
   });
 
   it('captures tokens and ids and uses them in later steps', async () => {
-    const calls = stubFetch((call) => {
-      const path = new URL(call.url).pathname;
-      if (path.endsWith('send-verification-email')) return json('verify-token');
-      if (path === '/identity/connect/token') {
-        return json({ access_token: 'access', refresh_token: 'refresh' });
-      }
-      if (path === '/api/folders' && call.method === 'POST') return json({ id: 'folder-1' });
-      if (path === '/api/ciphers' && call.method === 'POST') return json({ id: 'cipher-1' });
-      return json({});
-    });
+    const calls = stubFetch(fullServer);
     const results = await runScript('http://h');
     expect(results.every((r) => r.skipped === undefined)).toBe(true);
     const finish = calls.find((c) => c.url.endsWith('/register/finish'))!;
     expect(JSON.parse(finish.body!).emailVerificationToken).toBe('verify-token');
-    const profile = calls.find((c) => c.url.endsWith('/api/accounts/profile'))!;
-    expect(profile.headers.Authorization).toBe('Bearer access');
+
+    const tokenCalls = calls.filter((c) => c.url.endsWith('/identity/connect/token'));
+    const forms = tokenCalls.map((c) => new URLSearchParams(c.body));
+    const account = JSON.parse(finish.body!) as { masterPasswordHash: string };
+    expect(forms[0]?.get('password')).not.toBe(account.masterPasswordHash);
+    expect(forms[1]?.get('password')).toBe(account.masterPasswordHash);
+    expect(forms[2]?.get('refresh_token')).toBe('refresh-1');
+    expect(tokenCalls.every((c) => c.headers.Accept === 'application/json')).toBe(true);
+
+    // Every authenticated step after the refresh uses the refreshed token.
+    const authed = calls.filter((c) => c.headers.Authorization !== undefined);
+    expect(authed.length).toBeGreaterThan(10);
+    expect(new Set(authed.map((c) => c.headers.Authorization))).toEqual(
+      new Set(['Bearer refreshed']),
+    );
+
     expect(calls.some((c) => c.method === 'PUT' && c.url.endsWith('/api/folders/folder-1'))).toBe(
       true,
     );
-    expect(
-      calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/ciphers/cipher-1')),
-    ).toBe(true);
     const cipher = JSON.parse(calls.find((c) => c.url.endsWith('/api/ciphers'))!.body!);
     expect(cipher.folderId).toBe('folder-1');
     // The unauthenticated sync step really sends no token.
     const syncs = calls.filter((c) => c.url === 'http://h/api/sync');
-    expect(syncs.map((c) => c.headers.Authorization)).toEqual(['Bearer access', undefined]);
+    expect(syncs.map((c) => c.headers.Authorization)).toEqual(['Bearer refreshed', undefined]);
+  });
+
+  it('deletes a registered account itself when the script stops early', async () => {
+    let failed = false;
+    const calls = stubFetch((call) => {
+      if (call.url.endsWith('/api/folders') && call.method === 'POST' && !failed) {
+        failed = true;
+        throw new TypeError('fetch failed');
+      }
+      return fullServer(call);
+    });
+    await expect(runScript('http://h')).rejects.toThrow('fetch failed');
+    expect(calls.slice(-2).map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      'POST /identity/connect/token',
+      'DELETE /api/accounts',
+    ]);
   });
 });
 
@@ -206,7 +378,7 @@ describe('scripts/e2e.mjs', () => {
       status: 2,
       stderr: expect.stringMatching(/http\(s\)/),
     });
-    expect(run('--suite', 'contract', '--target', 'http://h')).toMatchObject({
+    expect(run('--suite', 'contract', '--target=http://h')).toMatchObject({
       status: 2,
       stderr: expect.stringMatching(/--reference <url> is required/),
     });
@@ -214,9 +386,45 @@ describe('scripts/e2e.mjs', () => {
       status: 2,
       stderr: expect.stringMatching(/only connects to HTTPS/),
     });
-    expect(run('--suite', 'nope', '--target', 'http://h')).toMatchObject({
+    expect(run('--suite', 'toString', '--target', 'https://h')).toMatchObject({
       status: 2,
       stderr: expect.stringMatching(/unknown suite/),
     });
   });
+
+  it('refuses URLs with credentials, which would end up in logs', () => {
+    expect(run('--target', 'https://user:secret@h')).toMatchObject({
+      status: 2,
+      stderr: expect.stringMatching(/must not contain a user name or password/),
+    });
+  });
+
+  it('applies the bw checks to named files, not to the suite option', () => {
+    // A named CLI file needs HTTPS even with --suite contract.
+    expect(
+      run(
+        '--suite',
+        'contract',
+        '--reference',
+        'http://r',
+        '--target',
+        'http://h',
+        'e2e/cli.e2e.ts',
+      ),
+    ).toMatchObject({ status: 2, stderr: expect.stringMatching(/only connects to HTTPS/) });
+  });
+
+  it('fails when the suite fails', () => {
+    // Nothing listens on port 1, so every contract step fails.
+    const result = run(
+      '--suite',
+      'contract',
+      '--reference',
+      'https://127.0.0.1:1',
+      '--target',
+      'https://127.0.0.1:1',
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.status).not.toBe(2);
+  }, 60_000);
 });

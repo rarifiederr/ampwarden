@@ -149,6 +149,12 @@ describe('Compatibility workflow (#10)', () => {
     expect(job.env.VAULTWARDEN_IMAGE).toMatch(/^vaultwarden\/server:\d+\.\d+\.\d+$/);
   });
 
+  it('trusts the throwaway certificate only in the step that runs the suites', () => {
+    expect(text).not.toMatch(/GITHUB_ENV/);
+    const trusting = job.steps.filter((step) => step.env?.NODE_EXTRA_CA_CERTS);
+    expect(trusting.map((step) => step.run)).toEqual(['node scripts/e2e.mjs --suite "$SUITE"']);
+  });
+
   it('installs the bw CLI from its own lockfile without install scripts', () => {
     const runs = job.steps.flatMap((step) => (step.run ? step.run.split('\n') : []));
     expect(runs).toContain('npm ci --prefix e2e --ignore-scripts');

@@ -5,6 +5,7 @@
 // Response bodies hold key material and encrypted vault data, so errors from
 // this module name the request and status only, never the body.
 import { randomUUID } from 'node:crypto';
+import { appendFile } from 'node:fs/promises';
 import { type Kdf, KdfType, encrypt, makeAccountKeys, type AccountKeys } from './crypto';
 
 /** Identifies the harness as a web vault client. */
@@ -181,6 +182,7 @@ export async function login(baseUrl: string, account: TestAccount): Promise<Sess
   const result = expectOk(
     'password grant',
     await request(baseUrl, '/identity/connect/token', {
+      headers: { Accept: 'application/json' },
       form: passwordGrantForm(account, deviceIdentifier),
     }),
   );
@@ -230,11 +232,29 @@ export function loginCipher(
   };
 }
 
-/** Logs a fresh account in, deletes it, and ignores failures: cleanup is best effort. */
-export async function cleanUp(baseUrl: string, account: TestAccount): Promise<void> {
+/**
+ * Logs the account in and deletes it. Cleanup is best effort, but a failure is
+ * reported with the address (a random example.com one, not a secret) so leftover
+ * accounts on a shared server can be found. Returns whether the account is gone.
+ */
+export async function cleanUp(baseUrl: string, account: TestAccount): Promise<boolean> {
+  let reason: string;
   try {
-    await deleteAccount(baseUrl, account, await login(baseUrl, account));
-  } catch {
-    // The account may never have been created; there is nothing to clean up then.
+    const result = await deleteAccount(baseUrl, account, await login(baseUrl, account));
+    if (result.status >= 200 && result.status < 300) return true;
+    reason = `HTTP ${result.status}`;
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
   }
+  await warn(
+    `could not delete test account ${account.email} on ${new URL(baseUrl).host}: ${reason}`,
+  );
+  return false;
+}
+
+/** Writes a warning to stderr and, in GitHub Actions, the job summary. */
+export async function warn(message: string): Promise<void> {
+  process.stderr.write(`warning: ${message}\n`);
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (summary) await appendFile(summary, `- warning: ${message}\n`);
 }

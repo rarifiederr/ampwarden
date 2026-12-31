@@ -19,20 +19,25 @@ import {
 const ITEMS = 5000;
 const FOLDERS = 20;
 const MB = 1024 * 1024;
+/** Lambda's synchronous payload limit (docs/ARCHITECTURE.md), reported, not enforced. */
+const LAMBDA_LIMIT = 6 * MB;
 const mb = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
 
 describe.runIf(largeVaultEnabled())(`a ${ITEMS.toLocaleString('en')}-item vault`, () => {
   let account: TestAccount;
+  // Only a registered account is cleaned up, so a failed registration isn't reported as a leftover.
+  let registered = false;
   let session: Session;
 
   beforeAll(async () => {
     account = testAccount('large', KDFS.PBKDF2);
     await register(target(), account);
+    registered = true;
     session = await login(target(), account);
   });
 
   afterAll(async () => {
-    if (account) await cleanUp(target(), account);
+    if (registered) await cleanUp(target(), account);
   });
 
   it('imports in one request', async ({ annotate }) => {
@@ -55,13 +60,27 @@ describe.runIf(largeVaultEnabled())(`a ${ITEMS.toLocaleString('en')}-item vault`
       headers: { 'Accept-Encoding': 'gzip' },
     });
     expect(result.status).toBe(200);
-    const sync = result.json as { ciphers: unknown[]; folders: unknown[] };
+    const sync = result.json as {
+      ciphers: { folderId: string | null }[];
+      folders: { id: string }[];
+    };
     const raw = Buffer.byteLength(JSON.stringify(sync));
-    const wire =
-      result.contentLength === undefined ? 'unknown (no Content-Length)' : mb(result.contentLength);
-    await report(annotate, `sync response: ${mb(raw)} as JSON, ${wire} on the wire`);
+    const wireBytes = result.contentLength;
+    const wire = wireBytes === undefined ? 'unknown (no Content-Length)' : mb(wireBytes);
+    const overLimit =
+      (wireBytes ?? raw) > LAMBDA_LIMIT ? `, over Lambda's ${mb(LAMBDA_LIMIT)} payload limit` : '';
+    await report(annotate, `sync response: ${mb(raw)} as JSON, ${wire} on the wire${overLimit}`);
     expect(sync.ciphers).toHaveLength(ITEMS);
     expect(sync.folders).toHaveLength(FOLDERS);
+    // The import's folderRelationships were applied: every folder holds its share.
+    const perFolder = new Map<string | null, number>();
+    for (const cipher of sync.ciphers) {
+      perFolder.set(cipher.folderId, (perFolder.get(cipher.folderId) ?? 0) + 1);
+    }
+    expect(perFolder.get(null)).toBeUndefined();
+    expect(sync.folders.map((folder) => perFolder.get(folder.id))).toEqual(
+      Array.from({ length: FOLDERS }, () => ITEMS / FOLDERS),
+    );
   });
 
   it('is decrypted by the bw CLI', async () => {
