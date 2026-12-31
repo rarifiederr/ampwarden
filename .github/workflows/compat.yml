@@ -1,0 +1,98 @@
+# Compatibility harness (#10, docs/testing.md): the bw CLI end-to-end suite and the
+# contract suite, with a Vaultwarden container as the reference server.
+#
+# - On demand (Actions > Compatibility > Run workflow): give the URL of the server
+#   to test, for example the staging stack. The suites create throwaway accounts
+#   on it under example.com addresses and delete them afterwards.
+# - On pull requests that change the harness: both suites run against the
+#   Vaultwarden container itself, which checks that the harness works.
+#
+# It holds no secrets and no AWS credentials: it only makes HTTP requests.
+name: Compatibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: URL of the server under test (the server URL a Bitwarden client would use)
+        required: true
+        type: string
+      suite:
+        description: Which suites to run
+        required: true
+        default: all
+        type: choice
+        options: [all, e2e, contract]
+  pull_request:
+    paths:
+      - e2e/**
+      - scripts/e2e.mjs
+      - vitest.e2e.config.ts
+      - .github/workflows/compat.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  compat:
+    name: compat
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The reference server. Bump the version deliberately, like the bw CLI in e2e/.
+      VAULTWARDEN_IMAGE: vaultwarden/server:1.38.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            e2e/package-lock.json
+
+      - name: Install
+        run: |
+          npm ci
+          npm ci --prefix e2e --ignore-scripts
+
+      # The bw CLI only connects over HTTPS, so Vaultwarden serves TLS with a
+      # throwaway certificate that Node (the harness and the CLI) is told to trust.
+      # The raised rate limits let the suites register and log in many times.
+      - name: Start Vaultwarden
+        run: |
+          ssl="$RUNNER_TEMP/vaultwarden-ssl"
+          mkdir -p "$ssl"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+            -keyout "$ssl/key.pem" -out "$ssl/cert.pem"
+          docker run -d --name vaultwarden -p 8443:80 -v "$ssl:/ssl:ro" \
+            -e ROCKET_TLS='{certs="/ssl/cert.pem",key="/ssl/key.pem"}' \
+            -e SIGNUPS_ALLOWED=true \
+            -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 \
+            -e UNAUTHENTICATED_RATELIMIT_MAX_BURST=1000 -e UNAUTHENTICATED_RATELIMIT_SECONDS=1 \
+            "$VAULTWARDEN_IMAGE"
+          echo "NODE_EXTRA_CA_CERTS=$ssl/cert.pem" >> "$GITHUB_ENV"
+          for _ in $(seq 60); do
+            curl -fsS --cacert "$ssl/cert.pem" https://localhost:8443/alive > /dev/null && exit 0
+            sleep 2
+          done
+          docker logs vaultwarden >&2
+          echo "Vaultwarden did not start" >&2
+          exit 1
+
+      # The target comes from the workflow input through the environment, never
+      # interpolated into the script, so it can't inject shell commands.
+      - name: Run the suites
+        env:
+          AMPWARDEN_E2E_REFERENCE: https://localhost:8443
+          AMPWARDEN_E2E_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'https://localhost:8443' }}
+          SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'all' }}
+        run: node scripts/e2e.mjs --suite "$SUITE"

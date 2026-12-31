@@ -1,0 +1,10 @@
+{
+  "name": "ampwarden-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Bitwarden CLI for Ampwarden's compatibility harness; see docs/testing.md",
+  "license": "AGPL-3.0-only",
+  "devDependencies": {
+    "@bitwarden/cli": "2026.11.2"
+  }
+}

@@ -119,3 +119,62 @@ describe('Dependabot', () => {
     }
   });
 });
+
+describe('Compatibility workflow (#10)', () => {
+  const workflow = readYaml('.github/workflows/compat.yml');
+  const job = workflow.jobs.compat as {
+    steps: (Step & { env?: Record<string, string> })[];
+    env: Record<string, string>;
+  };
+  const text = readFileSync('.github/workflows/compat.yml', 'utf8');
+
+  it('runs only on demand and on pull requests, never with a privileged trigger', () => {
+    expect(Object.keys(workflow.on).toSorted()).toEqual(['pull_request', 'workflow_dispatch']);
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+    const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    expect(checkout?.with?.['persist-credentials']).toBe(false);
+  });
+
+  it('holds no secrets and never interpolates inputs into a script', () => {
+    expect(text).not.toMatch(/secrets\./);
+    for (const step of job.steps) {
+      expect(step.run ?? '').not.toMatch(/\$\{\{/);
+    }
+  });
+
+  it('pins the actions to commits and the reference server to a version', () => {
+    for (const step of job.steps.filter((s) => s.uses)) {
+      expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
+    }
+    expect(job.env.VAULTWARDEN_IMAGE).toMatch(/^vaultwarden\/server:\d+\.\d+\.\d+$/);
+  });
+
+  it('installs the bw CLI from its own lockfile without install scripts', () => {
+    const runs = job.steps.flatMap((step) => (step.run ? step.run.split('\n') : []));
+    expect(runs).toContain('npm ci --prefix e2e --ignore-scripts');
+  });
+});
+
+describe('Compatibility harness packaging (#10)', () => {
+  const root = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    dependencies: Record<string, string>;
+    devDependencies: Record<string, string>;
+  };
+  const e2e = JSON.parse(readFileSync('e2e/package.json', 'utf8')) as {
+    devDependencies: Record<string, string>;
+  };
+
+  it('keeps the bw CLI out of the root package, which the Amplify build installs', () => {
+    expect({ ...root.dependencies, ...root.devDependencies }).not.toHaveProperty('@bitwarden/cli');
+    expect(readFileSync('amplify.yml', 'utf8')).not.toMatch(/e2e/);
+  });
+
+  it('pins an exact bw CLI version, updated by Dependabot', () => {
+    expect(e2e.devDependencies['@bitwarden/cli']).toMatch(/^\d+\.\d+\.\d+$/);
+    const config = readYaml('.github/dependabot.yml');
+    const directories = (config.updates as { 'package-ecosystem': string; directory: string }[])
+      .filter((update) => update['package-ecosystem'] === 'npm')
+      .map((update) => update.directory);
+    expect(directories).toContain('/e2e');
+  });
+});

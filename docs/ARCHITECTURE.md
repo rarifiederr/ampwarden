@@ -194,3 +194,4 @@ item. The cost issue produces a real estimate per 1, 10 and 100 users.
 - End-to-end: the `bw` CLI scripted against a sandbox in CI.
 - Manual matrix per phase: web vault, Chrome and Firefox extensions, desktop
   app, iOS and Android.
+- How to run all of these, and the manual checklist: [testing.md](testing.md).
