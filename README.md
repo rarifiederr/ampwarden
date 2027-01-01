@@ -128,6 +128,38 @@ Linux 2 image), and give the app a service role that can deploy the backend.
 Amplify picks up `amplify.yml` from the repository, which also installs
 `libatomic`: Node 26 needs it and the build image doesn't include it.
 
+#### Encryption at rest: `AMPWARDEN_ENCRYPTION_KEYS`
+
+Set this once, before the first deploy, like the other `AMPWARDEN_*` settings (an Amplify
+Hosting environment variable per branch, or the shell for a sandbox). Unset means
+`customer-managed`. See [docs/encryption.md](docs/encryption.md) and ADR 4.
+
+<!-- encryption-keys-tradeoff:start -->
+
+**Choosing `AMPWARDEN_ENCRYPTION_KEYS`: cost versus control**
+
+|                      | `customer-managed` (default)                                                                                                                                  | `aws-managed`                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Monthly key cost     | Two symmetric keys (data and logs) at about $1 to $3 a month each ($1 a month, plus $1 for each of the first two yearly rotations), so about $2 to $6 a month | No monthly key fee                                                                               |
+| Request cost         | $0.03 per 10,000 requests after 20,000 free a month; DynamoDB and S3 cache data keys, so a household vault stays near the free tier                           | The same                                                                                         |
+| Who controls the key | You: the key policies say which roles and services can decrypt, and only through which service                                                                | AWS sets the key policy; you can't restrict, disable or delete the key                           |
+| Audit                | CloudTrail records every use of the key                                                                                                                       | CloudTrail records uses of the AWS managed key too, but you can't act on them through its policy |
+| Cutting off access   | Disabling the key, or scheduling its deletion, makes the data and every backup of it unreadable at once                                                       | Not possible                                                                                     |
+| Rotation             | Yours: yearly automatic rotation is on, and you can rotate on demand                                                                                          | AWS rotates the key yearly                                                                       |
+
+The token signing key costs the same under both choices and is billed separately: about $1 a
+month, plus its own request price.
+
+What doesn't change: vault item contents are end-to-end encrypted by the Bitwarden clients
+either way, and everything is encrypted at rest under both settings. What the setting decides is
+whose key protects the rest: account and organization metadata (email addresses, names, KDF
+settings, organization names, device details, two-step login secrets) isn't end-to-end
+encrypted, so for it the at-rest key is the only layer.
+
+Choose before the first deploy. Switching later means migrating: the table changes encryption
+keys, and S3 objects and backups have to be re-encrypted.
+<!-- encryption-keys-tradeoff:end -->
+
 Changes go to `dev` first. Once staging has deployed, promote them with a pull
 request from `dev` to `main`.
 
@@ -153,7 +185,8 @@ So:
 | `amplify/functions/identity`                   | Router Lambda for `/identity/*`                                      |
 | `amplify/functions/api`                        | Router Lambda for `/api/*`                                           |
 | `amplify/functions/icons`                      | Router Lambda for `/icons/*`                                         |
-| `amplify/custom/data.ts`                       | The DynamoDB table and its KMS key                                   |
+| `amplify/custom/data.ts`                       | The DynamoDB table                                                   |
+| `amplify/custom/encryption.ts`                 | The data and logs KMS keys and `AMPWARDEN_ENCRYPTION_KEYS` (ADR 4)   |
 | `amplify/custom/http-api.ts`                   | API Gateway HTTP API with a catch-all route per router Lambda        |
 | `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
 | `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |

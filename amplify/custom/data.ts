@@ -6,7 +6,7 @@ import {
   Table,
   TableEncryption,
 } from 'aws-cdk-lib/aws-dynamodb';
-import { Key } from 'aws-cdk-lib/aws-kms';
+import type { Keys } from './encryption';
 import { GLOBAL_INDEXES, PK, SK, TTL_ATTRIBUTE } from '../../src/repositories/schema';
 
 export interface DataOptions {
@@ -16,26 +16,22 @@ export interface DataOptions {
    * Sandboxes are torn down fully.
    */
   retain: boolean;
+  /** From `defineKeys()` in the same stack: the data key, or none with `aws-managed`. */
+  keys: Keys;
 }
 
 export interface Data {
   table: Table;
-  key: Key;
 }
 
 /**
  * The single DynamoDB table (ADR 2, docs/data-model.md): on-demand capacity, point-in-time
- * recovery, a customer managed KMS key, and TTL on `ttl`. Keys and indexes come from
+ * recovery, the data key (or the AWS managed key with `AMPWARDEN_ENCRYPTION_KEYS=aws-managed`, ADR
+ * 4), and TTL on `ttl`. Keys and indexes come from
  * `src/repositories/schema.ts`, the same constants the DynamoDB Local tests use.
  */
-export function defineData(stack: Stack, { retain }: DataOptions): Data {
+export function defineData(stack: Stack, { retain, keys }: DataOptions): Data {
   const removalPolicy = retain ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
-
-  const key = new Key(stack, 'TableKey', {
-    description: 'Ampwarden DynamoDB table encryption',
-    enableKeyRotation: true,
-    removalPolicy,
-  });
 
   // `Table`, not `TableV2`: TableV2 with a customer managed key needs a region-specific stack,
   // and Amplify's stacks are region-agnostic.
@@ -44,8 +40,9 @@ export function defineData(stack: Stack, { retain }: DataOptions): Data {
     sortKey: { name: SK, type: AttributeType.STRING },
     billingMode: BillingMode.PAY_PER_REQUEST,
     pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
-    encryption: TableEncryption.CUSTOMER_MANAGED,
-    encryptionKey: key,
+    ...(keys.dataKey
+      ? { encryption: TableEncryption.CUSTOMER_MANAGED, encryptionKey: keys.dataKey }
+      : { encryption: TableEncryption.AWS_MANAGED }),
     timeToLiveAttribute: TTL_ATTRIBUTE,
     deletionProtection: retain,
     removalPolicy,
@@ -59,5 +56,5 @@ export function defineData(stack: Stack, { retain }: DataOptions): Data {
     });
   }
 
-  return { table, key };
+  return { table };
 }

@@ -56,7 +56,7 @@ signing, TOTP/WebAuthn verification and Send access passwords.
                |                      |
                +---- DynamoDB --------+---- S3 (attachments, send files)
                |   (single table, PITR, KMS CMK)
-               +---- KMS (RS256 signing key, data key)
+               +---- KMS (RS256 signing key, data key, logs key)
                +---- SES (email)    +---- SSM Parameter Store (settings, secrets)
                +---- EventBridge Scheduler (emergency access timers, cleanup)
 ```
@@ -125,7 +125,7 @@ considered and rejected.
 ### Data (decided, ADR 2)
 
 DynamoDB, one table, on-demand capacity, point-in-time recovery,
-encrypted with a customer managed KMS key. Access patterns are almost all "by
+encrypted with the data key (ADR 4). Access patterns are almost all "by
 user" or "by organization", which fits partition keys like `USER#<id>` and
 `ORG#<id>`, with GSIs for email lookup, org membership by user and cipher by
 collection. Organization permission checks become read-heavy fan-outs that we
@@ -137,7 +137,7 @@ cost of VPC networking for Lambdas, cold resume latency and a higher floor.
 
 ### Files
 
-S3 bucket, private, SSE-KMS, versioning on, lifecycle rules for orphaned
+S3 bucket, private, SSE-KMS with the data key and S3 Bucket Keys (ADR 4), versioning on, lifecycle rules for orphaned
 uploads and expired Sends. Downloads return short-lived presigned URLs
 (through CloudFront signed URLs if we want them on the vault domain).
 
@@ -172,6 +172,11 @@ push relay with an installation id and key from bitwarden.com/host.
   encrypted vault data.
 - Least-privilege IAM per Lambda; KMS key policies restrict `Sign` to the
   identity Lambda.
+- Encryption at rest (ADR 4, [encryption.md](encryption.md)): by default a
+  customer managed data key (table, Lambda environment, files, secrets,
+  backups) usable only through those services, and a logs key usable only by
+  CloudWatch Logs for this deployment's log groups. A deployment can choose
+  AWS managed keys instead with a deploy-time setting.
 - Settings and secrets (signup allowlist, SES sender settings, push
   installation key) in SSM Parameter Store, SecureString where secret.
 - Security headers and a strict CSP for the web vault.
@@ -181,7 +186,9 @@ push relay with an installation id and key from bitwarden.com/host.
 ## 6. Cost sketch (to be verified)
 
 For a household (a few users, a few thousand items) the variable cost is
-dominated by fixed monthly items: KMS keys (about $1 each per month), Route 53
+dominated by fixed monthly items: KMS keys (the data and logs keys at about $1
+to $3 a month each with rotation, so $2 to $6, or none with AWS managed keys;
+the signing key about $1), Route 53
 hosted zone, and CloudFront/API Gateway/Lambda/DynamoDB usage that rounds to
 cents. An always-on notification hub, if built, would be the largest line
 item. The cost issue produces a real estimate per 1, 10 and 100 users.
