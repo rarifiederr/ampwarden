@@ -17,6 +17,8 @@ const friendlyName = (fn: Resource) =>
     (tag) => tag.Key === 'amplify:friendly-name',
   )?.Value;
 
+const COMMIT_ID = '0123456789abcdef0123456789abcdef01234567';
+
 const outdirs: string[] = [];
 let resources: Resource[] = [];
 let mailResources: Resource[] = [];
@@ -56,7 +58,8 @@ const allResources = (templates: Template[]) =>
 
 beforeAll(() => {
   const noMail = { AMPWARDEN_MAIL_FROM: undefined, AMPWARDEN_MAIL_CONFIGURATION_SET: undefined };
-  const named = synthNamed(noMail);
+  // As Amplify Hosting sets it in a branch build.
+  const named = synthNamed({ ...noMail, AWS_COMMIT_ID: COMMIT_ID });
   guardTemplates = templatesOf(named);
   const templates = named.map((n) => n.template);
   resourcesById = Object.assign({}, ...templates.map((t) => t.Resources ?? {}));
@@ -169,6 +172,18 @@ describe('synthesized backend', () => {
     for (const name of ['identity', 'api', 'icons']) {
       expect(functions.some((f) => f.includes(`function${name}lambda`))).toBe(true);
     }
+  });
+
+  it("tells only the api Lambda the commit it was built from, for /api/config's gitHash", () => {
+    const functions = resources.filter((r) => r.Type === 'AWS::Lambda::Function');
+    const variables = (name: string) =>
+      (
+        functions.find((fn) => friendlyName(fn) === name)?.Properties?.Environment as
+          { Variables?: Record<string, unknown> } | undefined
+      )?.Variables ?? {};
+    expect(variables('api').GIT_HASH).toBe(COMMIT_ID);
+    expect(variables('identity').GIT_HASH).toBeUndefined();
+    expect(variables('icons').GIT_HASH).toBeUndefined();
   });
 
   it('gives every Lambda log group a finite retention', () => {
@@ -468,6 +483,8 @@ describe('synthesized branch backend', () => {
     branchDir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
     const result = spawnSync(process.execPath, ['scripts/synth.mjs', branchDir, 'branch'], {
       encoding: 'utf8',
+      // Not a commit hash, as a manual redeploy may set it.
+      env: { ...process.env, AWS_COMMIT_ID: 'HEAD' },
     });
     if (result.status !== 0) {
       throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
@@ -512,6 +529,16 @@ describe('synthesized branch backend', () => {
     expect(unencrypted.map(([id]) => id)).toEqual([
       expect.stringMatching(/^AmplifyBranchLinkerCustomResourceProviderframeworkonEvent/),
     ]);
+  });
+
+  it('leaves GIT_HASH out when AWS_COMMIT_ID is not a commit hash', () => {
+    const api = branchResources.find(
+      (r) => r.Type === 'AWS::Lambda::Function' && friendlyName(r) === 'api',
+    );
+    expect(api).toBeDefined();
+    const environment = api!.Properties?.Environment as
+      { Variables?: Record<string, unknown> } | undefined;
+    expect(environment?.Variables?.GIT_HASH).toBeUndefined();
   });
 
   it('lets a sandbox be torn down', () => {
