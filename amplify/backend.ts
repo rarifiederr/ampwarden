@@ -5,6 +5,7 @@ import { TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
 import { defineHttpApi } from './custom/http-api';
+import { defineSigningKey } from './custom/signing';
 import { api } from './functions/api/resource';
 import { icons } from './functions/icons/resource';
 import { identity } from './functions/identity/resource';
@@ -27,14 +28,16 @@ for (const fn of [backend.identity, backend.api, backend.icons]) {
 
 // The DynamoDB table (#8). Only sandboxes are disposable: any other deployment type, or a
 // missing one, keeps its data if the stack is ever deleted.
-const { table } = defineData(backend.createStack('data'), {
-  retain: backend.stack.node.tryGetContext('amplify-backend-type') !== 'sandbox',
-});
+const retain = backend.stack.node.tryGetContext('amplify-backend-type') !== 'sandbox';
+const { table } = defineData(backend.createStack('data'), { retain });
 // Not icons: it never touches vault data.
 for (const fn of [backend.identity, backend.api]) {
   table.grantReadWriteData(fn.resources.lambda);
   fn.addEnvironment(TABLE_NAME_ENV, table.tableName);
 }
+
+// Access token signing (#9): identity signs, api only verifies.
+defineSigningKey({ signer: backend.identity, verifiers: [backend.api], retain });
 
 // `/api/config` reports the commit a deployment was built from. Amplify Hosting sets
 // AWS_COMMIT_ID in branch builds; sandboxes have none and report null. It changes with every
