@@ -103,7 +103,8 @@ export function createRouter(options: RouterOptions): Router {
       const status = error.status as ContentfulStatusCode;
       return c.json(apiErrorBody(error.message || 'The request is invalid.'), status);
     }
-    log(errorLog(c.get('requestId') ?? 'unknown', fromNonErrorThrow(error)));
+    const logged = isWrappedNonError(error) ? new NonErrorThrown() : error;
+    log(errorLog(c.get('requestId') ?? 'unknown', logged));
     return c.json(apiErrorBody(INTERNAL_ERROR_MESSAGE), 500);
   });
 
@@ -114,14 +115,17 @@ export function createRouter(options: RouterOptions): Router {
 export type Router = Hono<RouterEnv, BlankSchema, string>;
 
 /**
- * Hono 5 wraps a thrown value that isn't an `Error` as `new Error(message, { cause: value })`
- * before calling onError, using the value as the message when it is a string. Report such a
- * wrapper as `NonErrorThrown`, so the log names what happened without the thrown value.
+ * Whether Hono wrapped a thrown value that isn't an `Error` before passing it to onError.
+ * Since Hono 5, `compose` does this itself (`toError` in hono/compose): a plain `Error` whose
+ * `cause` is the thrown value, with the value as its message when it's a string. Recognizing
+ * that shape lets the error log name it `NonErrorThrown` rather than a generic `Error`.
  */
-function fromNonErrorThrow(error: Error): Error {
-  const wrapped =
-    error.constructor === Error && 'cause' in error && !(error.cause instanceof Error);
-  return wrapped ? new NonErrorThrown() : error;
+export function isWrappedNonError(error: Error): boolean {
+  if (error.constructor !== Error || !('cause' in error) || error.cause instanceof Error) {
+    return false;
+  }
+  const expected = typeof error.cause === 'string' ? error.cause : '';
+  return error.message === expected;
 }
 
 /** Stands in for a thrown value that isn't an `Error`; the value itself is never logged. */
