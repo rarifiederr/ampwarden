@@ -29,6 +29,9 @@ export interface RouterOptions {
   vaultOrigin?: () => string | undefined;
 }
 
+/** The web vault origin from the `VAULT_ORIGIN` environment variable, read on each call. */
+export const defaultVaultOrigin = (): string | undefined => process.env.VAULT_ORIGIN || undefined;
+
 /**
  * Headers on every response. Vault data must never be cached by CloudFront or the browser, and
  * responses must not be sniffed as another content type.
@@ -53,7 +56,7 @@ export const DEFAULT_HEADERS: Readonly<Record<string, string>> = {
  */
 export function createRouter(options: RouterOptions): Router {
   const log = options.log ?? writeLog;
-  const vaultOrigin = options.vaultOrigin ?? (() => process.env.VAULT_ORIGIN || undefined);
+  const vaultOrigin = options.vaultOrigin ?? defaultVaultOrigin;
   // Middleware and handlers go on the root app, so paths outside the base path (which the
   // gateway doesn't route here) still get headers, CORS and a log line.
   const app = new Hono<RouterEnv>();
@@ -92,17 +95,6 @@ export function createRouter(options: RouterOptions): Router {
   app.use(cors(vaultOrigin));
   app.use(compressResponses());
 
-  // Hono passes only Error instances to onError and rethrows anything else out of the Lambda,
-  // where API Gateway would answer a bare 500 without CORS headers. Wrapping other thrown
-  // values here, innermost, sends them through onError like any other failure.
-  app.use(async (_c, next) => {
-    try {
-      await next();
-    } catch (thrown) {
-      throw thrown instanceof Error ? thrown : new NonErrorThrown();
-    }
-  });
-
   app.notFound((c) => c.json(apiErrorBody(NOT_FOUND_MESSAGE, null), 404));
 
   app.onError((error, c) => {
@@ -114,7 +106,7 @@ export function createRouter(options: RouterOptions): Router {
       const status = error.status as ContentfulStatusCode;
       return c.json(apiErrorBody(error.message || 'The request is invalid.'), status);
     }
-    log(errorLog(c.get('requestId') ?? 'unknown', error));
+    log(errorLog(c.get('requestId') ?? 'unknown', fromNonErrorThrow(error)));
     return c.json(apiErrorBody(INTERNAL_ERROR_MESSAGE), 500);
   });
 
@@ -123,6 +115,17 @@ export function createRouter(options: RouterOptions): Router {
 
 /** A router created by `createRouter`, with its base path applied. */
 export type Router = Hono<RouterEnv, BlankSchema, string>;
+
+/**
+ * Hono 5 wraps a thrown value that isn't an `Error` as `new Error(message, { cause: value })`
+ * before calling onError, using the value as the message when it is a string. Report such a
+ * wrapper as `NonErrorThrown`, so the log names what happened without the thrown value.
+ */
+function fromNonErrorThrow(error: Error): Error {
+  const wrapped =
+    error.constructor === Error && 'cause' in error && !(error.cause instanceof Error);
+  return wrapped ? new NonErrorThrown() : error;
+}
 
 /** Stands in for a thrown value that isn't an `Error`; the value itself is never logged. */
 export class NonErrorThrown extends Error {
