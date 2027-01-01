@@ -1,5 +1,6 @@
 import { defineBackend } from '@aws-amplify/backend';
 import { Runtime } from 'aws-cdk-lib/aws-lambda';
+import { gitHashFrom } from '../src/metadata/server-config';
 import { GLOBAL_INDEXES, TABLE_NAME_ENV } from '../src/repositories/schema';
 import { defineData } from './custom/data';
 import { configureEmail, emailSettingsFromEnv } from './custom/email';
@@ -35,6 +36,12 @@ for (const fn of [backend.identity, backend.api]) {
   table.grantReadWriteData(fn.resources.lambda);
   fn.addEnvironment(TABLE_NAME_ENV, table.tableName);
 }
+
+// `/api/config` reports the commit a deployment was built from. Amplify Hosting sets
+// AWS_COMMIT_ID in branch builds; sandboxes have none and report null. It changes with every
+// commit, so each deployment updates the api Lambda's configuration (and restarts its instances).
+const gitHash = gitHashFrom(process.env.AWS_COMMIT_ID);
+if (gitHash) backend.api.addEnvironment('GIT_HASH', gitHash);
 
 // Transactional email through SES (#12). Both routers send mail: identity for registration,
 // new-device and two-step login codes, api for account, organization and emergency access mail.

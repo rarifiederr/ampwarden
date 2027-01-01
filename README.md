@@ -94,7 +94,9 @@ The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.
 
 `amplify_outputs.json` has the HTTP API's URL under `custom.apiUrl`; check a
-deployment with `curl "$(jq -r .custom.apiUrl amplify_outputs.json)/api/alive"`.
+deployment with `curl "$(jq -r .custom.apiUrl amplify_outputs.json)/api/alive"`, and see what
+clients are told with `/api/config` (its version is explained in
+[docs/compatibility.md](docs/compatibility.md)).
 Until the CloudFront distribution lands (#22), that URL is the server URL to give
 a Bitwarden client. The routers allow CORS from the official browser extensions
 and from the `VAULT_ORIGIN` environment variable, which #22 sets to the vault
@@ -161,6 +163,7 @@ So:
 | `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
 | `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |
 | `src/email`                                    | Transactional email through SES (see `docs/email.md`)                |
+| `src/metadata`                                 | `/api/config` contents and the reported Bitwarden server version     |
 | `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
 | `test/`                                        | Vitest tests                                                         |
 
