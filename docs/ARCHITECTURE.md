@@ -3,7 +3,8 @@
 Status: accepted direction. Decided so far: AGPL-3.0-only license
 ([ADR 1](adr/0001-license.md)), DynamoDB ([ADR 2](adr/0002-data-store.md)),
 one CloudFront distribution at `vault.rarifiederr.com`
-([ADR 3](adr/0003-edge.md)).
+([ADR 3](adr/0003-edge.md)), Vaultwarden's prebuilt web vault
+([ADR 5](adr/0005-web-vault.md), proposed).
 
 ## 1. What a Bitwarden-compatible server has to do
 
@@ -148,12 +149,16 @@ and the bounce/complaint SNS setup already used for Graupel. Templates for
 verification, new-device login, 2FA codes, invites, emergency access and
 password hints.
 
-### Web vault
+### Web vault (ADR 5)
 
-Two options: Vaultwarden's prebuilt, patched web vault (`bw_web_builds`,
-GPL-3.0) or a build of `bitwarden/clients` `apps/web` with the self-hosted
-configuration. Either way the version is pinned and upgraded deliberately,
-together with the `/api/config` version.
+Vaultwarden's prebuilt, patched web vault (`bw_web_builds`, GPL-3.0), shipped
+unmodified. `web-vault.sha256` pins the release by checksum; the Amplify build
+downloads and checks it, and the backend uploads it to a private S3 bucket with
+long caching for hashed assets and `no-cache` for the rest. The version is
+upgraded deliberately, together with the `/api/config` version. Building
+`bitwarden/clients` `apps/web` ourselves was rejected: it would run thousands of
+npm packages in a build that holds deploy credentials. Details in
+`docs/web-vault.md`.
 
 ## 4. Live notifications
 

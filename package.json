@@ -17,6 +17,7 @@
     "test:watch": "vitest",
     "sandbox": "ampx sandbox",
     "synth": "node scripts/synth.mjs",
+    "web-vault:fetch": "node scripts/fetch-web-vault.ts",
     "check": "npm run lint && npm run typecheck && npm run format:check && npm test"
   },
   "devDependencies": {

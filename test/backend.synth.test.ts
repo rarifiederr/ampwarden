@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { webVaultDir } from './web-vault-fixtures';
 
 type Resource = { Type: string; Properties?: Record<string, unknown> };
 
@@ -14,6 +15,11 @@ const friendlyName = (fn: Resource) =>
 const COMMIT_ID = '0123456789abcdef0123456789abcdef01234567';
 
 const outdirs: string[] = [];
+// A small stand-in for the web vault, so the synth never depends on build/web-vault.
+const webVault = webVaultDir();
+outdirs.push(webVault);
+// Branch deployments also need AMPWARDEN_WEB_VAULT_UNPINNED to accept it.
+const WEB_VAULT_ENV = { AMPWARDEN_WEB_VAULT_DIR: webVault, AMPWARDEN_WEB_VAULT_UNPINNED: 'true' };
 let resources: Resource[] = [];
 let mailResources: Resource[] = [];
 let resourcesById: Record<string, Resource> = {};
@@ -26,7 +32,7 @@ function synth(env: Record<string, string | undefined>): Template[] {
   outdirs.push(outdir);
   const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...WEB_VAULT_ENV, ...env },
   });
   if (result.status !== 0) {
     throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
@@ -206,7 +212,7 @@ describe('synthesized backend', () => {
     outdirs.push(outdir);
     const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir], {
       encoding: 'utf8',
-      env: { ...process.env, AMPWARDEN_MAIL_FROM: 'not-an-address' },
+      env: { ...process.env, ...WEB_VAULT_ENV, AMPWARDEN_MAIL_FROM: 'not-an-address' },
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('InvalidEmailAddressError');
@@ -295,7 +301,7 @@ describe('synthesized branch backend', () => {
     const result = spawnSync(process.execPath, ['scripts/synth.mjs', branchDir, 'branch'], {
       encoding: 'utf8',
       // Not a commit hash, as a manual redeploy may set it.
-      env: { ...process.env, AWS_COMMIT_ID: 'HEAD' },
+      env: { ...process.env, ...WEB_VAULT_ENV, AWS_COMMIT_ID: 'HEAD' },
     });
     if (result.status !== 0) {
       throw new Error(`synth failed:\n${result.stdout}\n${result.stderr}`);
@@ -322,6 +328,27 @@ describe('synthesized branch backend', () => {
     expect(key?.DeletionPolicy).toBe('Retain');
   });
 
+  it('retains the web vault bucket and deploys the web vault into it', () => {
+    const buckets = branchResources.filter((r) => r.Type === 'AWS::S3::Bucket');
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0]!.DeletionPolicy).toBe('Retain');
+    const deployments = branchResources.filter((r) => r.Type === 'Custom::CDKBucketDeployment');
+    expect(deployments).toHaveLength(3);
+    // Retained buckets keep their objects too.
+    expect(branchResources.filter((r) => r.Type === 'Custom::S3AutoDeleteObjects')).toHaveLength(0);
+  });
+
+  it('fails rather than deploy an unpinned web vault to a branch without the second setting', () => {
+    const outdir = mkdtempSync(join(tmpdir(), 'ampwarden-synth-branch-'));
+    outdirs.push(outdir);
+    const result = spawnSync(process.execPath, ['scripts/synth.mjs', outdir, 'branch'], {
+      encoding: 'utf8',
+      env: { ...process.env, AMPWARDEN_WEB_VAULT_DIR: webVault, AMPWARDEN_WEB_VAULT_UNPINNED: '' },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('AMPWARDEN_WEB_VAULT_UNPINNED');
+  }, 120_000);
+
   it('leaves GIT_HASH out when AWS_COMMIT_ID is not a commit hash', () => {
     const api = branchResources.find(
       (r) => r.Type === 'AWS::Lambda::Function' && friendlyName(r) === 'api',
@@ -333,6 +360,12 @@ describe('synthesized branch backend', () => {
   });
 
   it('lets a sandbox be torn down', () => {
+    const bucket = resources.find((r) => r.Type === 'AWS::S3::Bucket') as
+      (Resource & { DeletionPolicy?: string }) | undefined;
+    expect(bucket?.DeletionPolicy).toBe('Delete');
+    // Amplify forces Delete on every sandbox resource; what matters is that the bucket is
+    // emptied first, or deleting the sandbox fails.
+    expect(resources.filter((r) => r.Type === 'Custom::S3AutoDeleteObjects')).toHaveLength(1);
     const table = resources.find((r) => r.Type === 'AWS::DynamoDB::Table') as
       (Resource & { DeletionPolicy?: string }) | undefined;
     expect(table?.DeletionPolicy).toBe('Delete');

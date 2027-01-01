@@ -90,6 +90,11 @@ The first sandbox in a new AWS account or region asks you to bootstrap CDK
 there. `ampx sandbox` watches only `amplify/`, so after editing shared code in
 `src/`, save a file under `amplify/` (or restart the sandbox) to redeploy.
 
+To deploy the web vault into your sandbox too, run `npm run web-vault:fetch`
+first (see `docs/web-vault.md`); without it the sandbox gets an empty web vault
+bucket and a warning. After pulling a change to `web-vault.sha256`, fetch again:
+a stale `build/web-vault` fails the synth.
+
 The sandbox writes `amplify_outputs.json` (git-ignored). Branch deployments
 (`main`, `dev`) are run by Amplify Hosting, not from a laptop.
 
@@ -155,10 +160,12 @@ So:
 | `amplify/functions/icons`                      | Router Lambda for `/icons/*`                                         |
 | `amplify/custom/data.ts`                       | The DynamoDB table and its KMS key                                   |
 | `amplify/custom/http-api.ts`                   | API Gateway HTTP API with a catch-all route per router Lambda        |
+| `amplify/custom/web-vault.ts`                  | The web vault bucket and upload, and its response headers            |
 | `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
 | `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |
 | `src/email`                                    | Transactional email through SES (see `docs/email.md`)                |
 | `src/metadata`                                 | `/api/config` contents and the reported Bitwarden server version     |
+| `src/web-vault`, `web-vault.sha256`            | The pinned web vault release and its fetch (see `docs/web-vault.md`) |
 | `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
 | `test/`                                        | Vitest tests                                                         |
 

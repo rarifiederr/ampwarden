@@ -91,6 +91,19 @@ describe('Amplify Hosting build spec', () => {
     );
   });
 
+  it('fetches and checks the pinned web vault before the backend deploys', () => {
+    const fetch = backend.indexOf('npm run web-vault:fetch');
+    const install = backend.findIndex((cmd) => cmd.startsWith('npm ci'));
+    const deploy = backend.findIndex((cmd) => cmd.includes('ampx pipeline-deploy'));
+    expect(fetch).toBeGreaterThan(install);
+    expect(fetch).toBeLessThan(deploy);
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    // Plain node (built-in type stripping): no tsx or esbuild runs with the service role.
+    expect(pkg.scripts['web-vault:fetch']).toBe('node scripts/fetch-web-vault.ts');
+  });
+
   it('publishes a frontend artifact so the Amplify build can complete', () => {
     expect(spec.frontend.artifacts.baseDirectory).toBe('dist');
     expect(spec.frontend.phases.build.commands.join('\n')).toContain('dist/index.html');
