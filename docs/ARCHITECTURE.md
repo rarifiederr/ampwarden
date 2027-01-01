@@ -194,3 +194,11 @@ item. The cost issue produces a real estimate per 1, 10 and 100 users.
 - End-to-end: the `bw` CLI scripted against a sandbox in CI.
 - Manual matrix per phase: web vault, Chrome and Firefox extensions, desktop
   app, iOS and Android.
+
+## 8. Monitoring
+
+Each deployment has CloudWatch alarms (HTTP API 5xx, Lambda errors and throttles, DynamoDB
+throttles, rejected logins and, with mail set up, the SES bounce and complaint rates), a
+dashboard, and an optional monthly AWS Budget, all notifying one SNS topic that
+`AMPWARDEN_ALERT_EMAIL` subscribes to. Rejected logins come from a metric filter on the
+routers' structured request logs. See [monitoring.md](monitoring.md).

@@ -6,7 +6,19 @@
     "suspicious": "warn"
   },
   "rules": {
-    "no-console": "error"
+    "no-console": "error",
+    "vitest/expect-expect": [
+      "error",
+      {
+        "assertFunctionNames": [
+          "expect",
+          "template.has*",
+          "template.resourceCountIs",
+          "template.allResources*",
+          "Annotations.fromStack.has*"
+        ]
+      }
+    ]
   },
   "ignorePatterns": [".amplify/**", "cdk.out/**", "coverage/**", "dist/**"]
 }

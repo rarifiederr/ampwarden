@@ -1,5 +1,5 @@
 import { HTTPException } from 'hono/http-exception';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   acceptsGzip,
   ApiError,
@@ -336,5 +336,78 @@ describe('acceptsGzip', () => {
     [undefined, false],
   ])('%s → %s', (header, expected) => {
     expect(acceptsGzip(header)).toBe(expected);
+  });
+});
+
+describe('logging through the Lambda runtime (#53)', () => {
+  const secret = 'S3CRET-vault-data';
+  const streams = ['log', 'info', 'warn', 'error', 'debug'] as const;
+
+  /** Captures everything written to the console or to stdout and stderr while `run` runs. */
+  async function capture(run: () => unknown): Promise<unknown[][]> {
+    const calls: unknown[][] = [];
+    const spies = [
+      ...streams.map((name) =>
+        vi.spyOn(console, name).mockImplementation((...args: unknown[]) => {
+          calls.push(args);
+        }),
+      ),
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+        calls.push([String(chunk)]);
+        return true;
+      }),
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        calls.push([String(chunk)]);
+        return true;
+      }),
+    ];
+    try {
+      await run();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    return calls;
+  }
+
+  it('never writes a body, query string, header or error message anywhere', async () => {
+    const app = createRouter({ basePath: '/identity' });
+    app.post('/connect/token', async (c) => {
+      const form = await c.req.parseBody();
+      throw new Error(`could not log in ${String(form.password)}`);
+    });
+    const calls = await capture(() =>
+      app.request(`/identity/connect/token?code=${secret}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${secret}`,
+          cookie: secret,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: `grant_type=password&username=a%40example.test&password=${secret}`,
+      }),
+    );
+    // A request record and an error record, nothing else.
+    expect(calls.map((args) => (args[0] as LogRecord).type)).toEqual(['error', 'request']);
+    expect(JSON.stringify(calls)).not.toContain(secret);
+  });
+
+  it('writes each record as one flat object of strings, numbers and nulls', async () => {
+    const app = createRouter({ basePath: '/api' });
+    app.get('/boom', () => {
+      throw new TypeError('boom');
+    });
+    const calls = await capture(() =>
+      app.request('/api/boom', { headers: { 'bitwarden-client-name': 'web' } }),
+    );
+    expect(calls).toHaveLength(2);
+    for (const args of calls) {
+      // One argument: the JSON log format then nests it under `message` instead of a string.
+      expect(args).toHaveLength(1);
+      const record = args[0] as Record<string, unknown>;
+      expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+      for (const value of Object.values(record)) {
+        expect(value === null || ['string', 'number'].includes(typeof value)).toBe(true);
+      }
+    }
   });
 });

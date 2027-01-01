@@ -128,6 +128,10 @@ Linux 2 image), and give the app a service role that can deploy the backend.
 Amplify picks up `amplify.yml` from the repository, which also installs
 `libatomic`: Node 26 needs it and the build image doesn't include it.
 
+Alarms notify `AMPWARDEN_ALERT_EMAIL`, and `AMPWARDEN_MONTHLY_BUDGET_USD` adds a monthly
+cost budget; both are optional per-branch settings (see
+[docs/monitoring.md](docs/monitoring.md)).
+
 Changes go to `dev` first. Once staging has deployed, promote them with a pull
 request from `dev` to `main`.
 
@@ -155,6 +159,7 @@ So:
 | `amplify/functions/icons`                      | Router Lambda for `/icons/*`                                         |
 | `amplify/custom/data.ts`                       | The DynamoDB table and its KMS key                                   |
 | `amplify/custom/http-api.ts`                   | API Gateway HTTP API with a catch-all route per router Lambda        |
+| `amplify/custom/monitoring.ts`                 | Alarms, dashboard and budget (see `docs/monitoring.md`)              |
 | `amplify/custom/`                              | CDK stacks Amplify doesn't model, added with `backend.createStack()` |
 | `src/http`                                     | Shared router: errors, CORS, logging, gzip, JSON request parsing     |
 | `src/email`                                    | Transactional email through SES (see `docs/email.md`)                |

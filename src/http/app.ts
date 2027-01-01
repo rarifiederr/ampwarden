@@ -6,7 +6,14 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { compressResponses } from './compress';
 import { cors } from './cors';
 import { apiErrorBody, HttpError, INTERNAL_ERROR_MESSAGE, NOT_FOUND_MESSAGE } from './errors';
-import { errorLog, headerForLog, writeLog, type LogWriter } from './log';
+import {
+  errorLog,
+  headerForLog,
+  LOGIN_FAILURES,
+  writeLog,
+  type LoginFailure,
+  type LogWriter,
+} from './log';
 
 /** Bindings the Lambda adapter passes to every request. */
 export interface RouterEnv {
@@ -15,7 +22,11 @@ export interface RouterEnv {
     requestContext?: ApiGatewayRequestContextV2;
     lambdaContext?: LambdaContext;
   };
-  Variables: { requestId: string };
+  Variables: {
+    requestId: string;
+    /** Set by the token endpoint when it rejects a login; logged for the failed-login alarm. */
+    loginFailure?: LoginFailure;
+  };
 }
 
 export interface RouterOptions {
@@ -76,6 +87,7 @@ export function createRouter(options: RouterOptions): Router {
       deviceType: headerForLog(c.req.header('device-type')),
       clientName: headerForLog(c.req.header('bitwarden-client-name')),
       clientVersion: headerForLog(c.req.header('bitwarden-client-version')),
+      ...loginFailureField(c.get('loginFailure')),
     });
   });
 
@@ -111,6 +123,13 @@ export function createRouter(options: RouterOptions): Router {
   });
 
   return app.basePath(options.basePath);
+}
+
+/** Only one of the known reasons is logged, so a handler can't put request data in the log. */
+function loginFailureField(value: unknown): { loginFailure?: LoginFailure } {
+  return (LOGIN_FAILURES as readonly unknown[]).includes(value)
+    ? { loginFailure: value as LoginFailure }
+    : {};
 }
 
 /** A router created by `createRouter`, with its base path applied. */
