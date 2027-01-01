@@ -114,15 +114,22 @@ hostname.
   default branch.
 - **Amplify Hosting** builds connected branches with `amplify.yml`, which runs
   `ampx pipeline-deploy` for the branch: `main` is production and `dev` is
-  staging. Per ADR 3 these will serve `vault.rarifiederr.com` and
-  `vault-dev.rarifiederr.com` from the backend's own CloudFront distribution
-  once #21 and #22 land, so Amplify Hosting publishes only a placeholder page.
+  staging. Per ADR 3 each will serve the hostname set in its
+  `AMPWARDEN_VAULT_HOSTNAME` branch variable from the backend's own CloudFront
+  distribution once #21 and #22 land, so Amplify Hosting publishes only a
+  placeholder page.
 
-Amplify Hosting is connected in a dedicated AWS account, in `us-west-2`. To set
-it up again elsewhere, bootstrap CDK in the account and region, create an
-Amplify app from the GitHub repository, connect the `main` and `dev` branches,
-use the Amazon Linux 2023 build image (Node 26 doesn't run on the older Amazon
-Linux 2 image), and give the app a service role that can deploy the backend.
+Ampwarden is meant to be installed by anyone in their own AWS account.
+Owner-specific values (vault hostname, DNS zone, mail sender, and so on) are
+`AMPWARDEN_*` environment variables set per branch in Amplify Hosting, or in
+the shell for a sandbox, or SSM parameters; never committed values. Until #57
+adds the full reference, [docs/email.md](docs/email.md) covers the mail
+settings. The reference deployment runs in a dedicated AWS account in
+`us-west-2`. To set up your own, bootstrap CDK in the account and region,
+create an Amplify app from the GitHub repository, connect the `main` and `dev`
+branches, use the Amazon Linux 2023 build image (Node 26 doesn't run on the
+older Amazon Linux 2 image), and give the app a service role that can deploy the
+backend.
 Amplify picks up `amplify.yml` from the repository, which also installs
 `libatomic`: Node 26 needs it and the build image doesn't include it.
 
