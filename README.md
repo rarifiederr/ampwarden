@@ -47,6 +47,7 @@ npm test            # Vitest
 npm run format      # Prettier (format:check to verify only)
 npm run synth       # synthesize the backend to cdk.out/ without AWS credentials
 npm run check       # lint, typecheck, format check and tests (the tests include a synth)
+npm run test:e2e -- --target <url>  # the bw CLI against a server (see docs/testing.md)
 ```
 
 The tests start one in-memory DynamoDB Local for the run. To use one you started
@@ -158,6 +159,7 @@ So:
 | `src/email`                                    | Transactional email through SES (see `docs/email.md`)                |
 | `src/models`, `src/repositories`, `src/crypto` | Shared modules used by the Lambdas                                   |
 | `test/`                                        | Vitest tests                                                         |
+| `e2e/`                                         | Compatibility harness (`bw` CLI, contract); see `docs/testing.md`    |
 
 ## Prior art
 
