@@ -3,10 +3,11 @@
  * the `config()` handler in Vaultwarden's `src/api/core/mod.rs` at tag 1.36.0, with `DOMAIN` set
  * to `https://vault.example.test`, signups allowed and its default feature flags.
  *
- * Vaultwarden's unreleased `main` already reports `2026.6.0` and adds
+ * 1.36.0 is the last release that reports `2025.12.0`, the version Ampwarden reports. Vaultwarden
+ * 1.37.0 and later report `2026.6.0`, and 1.38.0 also has
  * `settings.suppressOnboardingInterstitials`, `environment.fillAssistRules` and
- * `communication: null`. Update this fixture to the release that ships them, and decide then
- * whether Ampwarden follows (docs/compatibility.md).
+ * `communication: null`. Update this fixture when Ampwarden raises its version
+ * (docs/compatibility.md).
  *
  * Values differ from Ampwarden's (name, flags); the contract test compares the shape: keys,
  * nesting and JSON types.
